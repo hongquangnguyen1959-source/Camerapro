@@ -1,0 +1,6 @@
+{
+  "name": "Lumina Cam",
+  "description": "Ứng dụng camera quay phim và chụp ảnh với chế độ màu sắc sống động, bộ lọc phim vintage và tự động lưu vào thư viện.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
