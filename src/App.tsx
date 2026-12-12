@@ -63,7 +63,7 @@ function revokeItemUrls(item: GalleryItemView): void {
 
 export default function App() {
   const [galleryOpen, setGalleryOpen] = useState<boolean>(false);
-  const [lutId, setLutId] = useState<string>('sky-vivid');
+  const [lutId, setLutId] = useState<string>('cinematic-v2-log');
   const [lutEnabled, setLutEnabled] = useState<boolean>(true);
   const [adjustments, setAdjustments] = useState<ManualAdjustments>(DEFAULT_ADJUSTMENTS);
   const [savePrefs, setSavePrefs] = useState<SavePreferences>(loadInitialSavePrefs);

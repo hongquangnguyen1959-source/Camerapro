@@ -10,7 +10,7 @@ export type TimerOption = 0 | 3 | 10;
 
 export type SourceMode = 'camera' | 'sample' | 'upload';
 
-export type LutCategory = 'all' | 'special' | 'film' | 'cinematic' | 'nature';
+export type LutCategory = 'all' | 'featured' | 'special' | 'film' | 'cinematic' | 'nature';
 
 export interface LutPreset {
   id: string;

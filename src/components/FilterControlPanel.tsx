@@ -116,7 +116,7 @@ export const FilterControlPanel: React.FC<FilterTrayProps> = ({
     adjustments.dateStamp !== DEFAULT_ADJUSTMENTS.dateStamp;
 
   const tabs: { id: FilterTrayTab; label: string }[] = [
-    { id: 'lut', label: 'LUT Màu (30)' },
+    { id: 'lut', label: `LUT Màu (${LUT_PRESETS.length})` },
     { id: 'iso', label: 'ISO' },
     { id: 'wb', label: 'WB' },
     { id: 'tune', label: 'Tinh chỉnh' },

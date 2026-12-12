@@ -1454,7 +1454,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             onClick={() => setSourceMode('sample')}
             className="text-xs text-zinc-400 hover:text-zinc-200 underline underline-offset-4 cursor-pointer"
           >
-            Hoặc xem thử 30 màu LUT với ảnh mẫu
+            Hoặc xem thử {LUT_PRESETS.length} màu LUT với ảnh mẫu
           </button>
         </div>
       )}
@@ -2037,7 +2037,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                     type="button"
                     onClick={() => openTrayAt('lut')}
                     className="min-h-[34px] px-2 rounded-lg hover:bg-white/10 flex items-center gap-2 min-w-0 cursor-pointer"
-                    title="Mở danh sách đầy đủ 30 màu LUT"
+                    title={`Mở danh sách đầy đủ ${LUT_PRESETS.length} màu LUT`}
                   >
                     <div className="flex flex-col w-1.5 h-5 rounded-xs overflow-hidden shrink-0">
                       <span className="flex-1" style={{ backgroundColor: activeLut.swatch[0] }} />
@@ -2112,7 +2112,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>30 LUT</span>
+                  <span>{LUT_PRESETS.length} LUT</span>
                 </button>
                 <button
                   type="button"
