@@ -1231,32 +1231,76 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   };
 
+  // Clear any leftover orientation lock when opening the installed PWA
+  useEffect(() => {
+    const orientationApi = screen.orientation as ScreenOrientation & {
+      unlock?: () => void;
+    };
+    try {
+      orientationApi?.unlock?.();
+    } catch {
+      // Ignore unsupported unlock
+    }
+  }, []);
+
   const toggleLandscapeMode = async () => {
     const orientationApi = screen.orientation as ScreenOrientation & {
       lock?: (orientation: string) => Promise<void>;
       unlock?: () => void;
     };
 
-    try {
-      if (document.fullscreenElement) {
-        orientationApi?.unlock?.();
-        await document.exitFullscreen?.();
-        setIsLandscapeLocked(false);
-        return;
-      }
+    const currentlyLandscape = window.innerWidth > window.innerHeight;
 
-      if (document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen();
+    if (currentlyLandscape || isLandscapeLocked) {
+      try {
+        orientationApi?.unlock?.();
+      } catch {
+        // Ignore unlock errors
       }
-      if (typeof orientationApi?.lock === 'function') {
+      if (document.fullscreenElement) {
+        try {
+          await document.exitFullscreen?.();
+        } catch {
+          // Ignore exit fullscreen errors
+        }
+      }
+      setIsLandscapeLocked(false);
+      return;
+    }
+
+    // 1. In installed Android PWAs (standalone), screen.orientation.lock('landscape') often works directly without fullscreen
+    let locked = false;
+    if (typeof orientationApi?.lock === 'function') {
+      try {
         await orientationApi.lock('landscape');
-        setIsLandscapeLocked(true);
-      } else {
-        // Fallback for browsers without orientation.lock (e.g., iOS Safari): switch to 16:9 widescreen framing
-        setAspectRatio((prev) => (prev === '16:9' ? 'native' : '16:9'));
+        locked = true;
+      } catch {
+        // Needs fullscreen first in regular browser tab
       }
-    } catch {
-      // If fullscreen/orientation lock is restricted, toggle 16:9 widescreen cleanly
+    }
+
+    // 2. Request fullscreen independently, then retry orientation lock
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      try {
+        await document.documentElement.requestFullscreen();
+      } catch {
+        // Ignore fullscreen rejection in standalone/iframe
+      }
+    }
+
+    if (!locked && typeof orientationApi?.lock === 'function') {
+      try {
+        await orientationApi.lock('landscape');
+        locked = true;
+      } catch {
+        // Browser does not allow programmatic orientation lock
+      }
+    }
+
+    if (locked) {
+      setIsLandscapeLocked(true);
+    } else {
+      // Graceful fallback for iOS Safari / locked WebAPKs: toggle 16:9 widescreen framing
       setAspectRatio((prev) => (prev === '16:9' ? 'native' : '16:9'));
     }
   };

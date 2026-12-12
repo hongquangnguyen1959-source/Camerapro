@@ -14,7 +14,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
-          id: '/',
+          id: '/camera-pro',
           name: 'Lumina Cam — Camera Màu Sống Động & Vintage',
           short_name: 'Lumina Cam',
           description:
@@ -22,7 +22,6 @@ export default defineConfig(() => {
           theme_color: '#070708',
           background_color: '#070708',
           display: 'standalone',
-          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [
