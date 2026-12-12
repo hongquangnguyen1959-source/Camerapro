@@ -369,6 +369,7 @@ export interface RenderFrameParams {
   bypassEffects: boolean;
   timestampMs: number;
   animateMotion?: boolean;
+  stabilizeOffset?: { x: number; y: number; overscan: number };
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -391,6 +392,7 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     bypassEffects,
     timestampMs,
     animateMotion = false,
+    stabilizeOffset,
   } = params;
 
   if (sourceWidth === 0 || sourceHeight === 0) return;
@@ -402,7 +404,8 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
 
   // Subtle Ken Burns gentle drift when rendering still sample scenes (makes sample videos feel alive)
   const motionZoom = animateMotion ? 1.04 + Math.sin(timestampMs * 0.00055) * 0.025 : 1;
-  const effectiveZoom = Math.max(1, zoom * motionZoom);
+  const eisOverscan = stabilizeOffset ? Math.max(1, stabilizeOffset.overscan) : 1;
+  const effectiveZoom = Math.max(1, zoom * motionZoom * eisOverscan);
 
   // Center-crop source to match target canvas aspect ratio
   const targetRatio = canvasWidth / canvasHeight;
@@ -417,11 +420,24 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     cropH = sourceWidth / targetRatio;
   }
 
+  const baseCropW = cropW / Math.max(1, zoom * motionZoom);
+  const baseCropH = cropH / Math.max(1, zoom * motionZoom);
+
   cropW = cropW / effectiveZoom;
   cropH = cropH / effectiveZoom;
 
-  const panX = animateMotion ? Math.sin(timestampMs * 0.00042) * ((sourceWidth - cropW) * 0.16) : 0;
-  const panY = animateMotion ? Math.cos(timestampMs * 0.00037) * ((sourceHeight - cropH) * 0.12) : 0;
+  const maxShiftX = Math.max(0, (baseCropW - cropW) / 2);
+  const maxShiftY = Math.max(0, (baseCropH - cropH) / 2);
+
+  const eisPanX = stabilizeOffset ? stabilizeOffset.x * maxShiftX : 0;
+  const eisPanY = stabilizeOffset ? stabilizeOffset.y * maxShiftY : 0;
+
+  const panX = animateMotion
+    ? Math.sin(timestampMs * 0.00042) * ((sourceWidth - cropW) * 0.16)
+    : eisPanX;
+  const panY = animateMotion
+    ? Math.cos(timestampMs * 0.00037) * ((sourceHeight - cropH) * 0.12)
+    : eisPanY;
 
   const sx = Math.max(0, Math.min(sourceWidth - cropW, (sourceWidth - cropW) / 2 + panX));
   const sy = Math.max(0, Math.min(sourceHeight - cropH, (sourceHeight - cropH) / 2 + panY));

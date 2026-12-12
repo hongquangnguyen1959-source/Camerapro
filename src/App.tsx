@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, WifiOff } from 'lucide-react';
 import {
   ColorModeId,
   GalleryItemRecord,
@@ -19,6 +19,7 @@ import {
 import { CameraStudio } from './components/CameraStudio';
 import { GalleryView } from './components/GalleryView';
 import { LightboxModal } from './components/LightboxModal';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
 
 const PREFS_STORAGE_KEY = 'lumina_cam_save_prefs_v1';
 
@@ -71,6 +72,7 @@ export default function App() {
   const [galleryLoading, setGalleryLoading] = useState<boolean>(true);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; itemId?: string } | null>(null);
+  const isOnline = useOnlineStatus();
 
   const itemsRef = useRef<GalleryItemView[]>([]);
   const toastTimerRef = useRef<number | null>(null);
@@ -234,6 +236,14 @@ export default function App() {
         onDownload={handleDownloadItem}
         onDelete={handleDeleteItem}
       />
+
+      {/* Non-intrusive Offline Mode Indicator */}
+      {!isOnline && (
+        <div className="fixed top-16 right-4 z-30 px-3 py-1.5 rounded-xl bg-amber-500/95 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 shadow-lg">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>Chế độ ngoại tuyến</span>
+        </div>
+      )}
 
       {/* Brief Non-blocking Auto-Save Confirmation */}
       {toast && !galleryOpen && (

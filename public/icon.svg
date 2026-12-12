@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="lensGlow" cx="38%" cy="34%" r="65%">
+      <stop offset="0%" stop-color="#3F3F46" />
+      <stop offset="48%" stop-color="#18181B" />
+      <stop offset="100%" stop-color="#050506" />
+    </radialGradient>
+    <radialGradient id="glassReflect" cx="32%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#F5B700" stop-opacity="0.5" />
+      <stop offset="55%" stop-color="#F59E0B" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <!-- Full-bleed Obsidian Camera Body -->
+  <rect width="512" height="512" rx="112" fill="#09090B" />
+  <!-- Subtle machined top bezel line -->
+  <rect x="36" y="36" width="440" height="440" rx="86" fill="none" stroke="#27272A" stroke-width="6" />
+  <!-- Classic crimson rangefinder dot -->
+  <circle cx="382" cy="126" r="18" fill="#E11D48" />
+  <!-- Outer anodized lens barrel -->
+  <circle cx="256" cy="256" r="152" fill="#141418" stroke="#F5B700" stroke-width="14" />
+  <!-- Inner optical glass -->
+  <circle cx="256" cy="256" r="118" fill="url(#lensGlow)" stroke="#3F3F46" stroke-width="6" />
+  <!-- Aperture inner ring -->
+  <circle cx="256" cy="256" r="68" fill="#050506" stroke="#F5B700" stroke-width="6" stroke-opacity="0.7" />
+  <!-- Warm specular glass glint -->
+  <circle cx="256" cy="256" r="112" fill="url(#glassReflect)" />
+  <circle cx="218" cy="216" r="20" fill="#FFFFFF" fill-opacity="0.28" />
+  <circle cx="288" cy="292" r="9" fill="#F5B700" fill-opacity="0.55" />
+</svg>

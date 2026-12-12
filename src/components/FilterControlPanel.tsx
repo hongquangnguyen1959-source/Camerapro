@@ -8,6 +8,7 @@ import {
 } from '../types/camera';
 import { COLOR_MODES, DEFAULT_ADJUSTMENTS, VINTAGE_FILTERS } from '../lib/filters';
 import { formatFileSize } from '../lib/galleryDb';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type FilterTrayTab = 'color' | 'vintage' | 'tune' | 'settings';
 
@@ -363,6 +364,7 @@ export const FilterControlPanel: React.FC<FilterTrayProps> = ({
 
         {activeTab === 'settings' && (
           <div className="space-y-2.5">
+            <PWAInstallButton variant="settings" />
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"

@@ -15,6 +15,7 @@ import {
   Camera,
   RefreshCw,
   Upload,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AspectRatioId,
@@ -38,7 +39,9 @@ import {
 } from '../lib/filters';
 import { formatDuration } from '../lib/galleryDb';
 import { playCountdownBeep, playRecordTone, playShutterSound } from '../lib/sound';
+import { useGyroStabilizer } from '../hooks/useGyroStabilizer';
 import { FilterControlPanel, FilterTrayTab } from './FilterControlPanel';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface CameraStudioProps {
   colorModeId: ColorModeId;
@@ -94,7 +97,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const [sourceMode, setSourceMode] = useState<SourceMode>('camera');
   const [sampleIndex, setSampleIndex] = useState<number>(0);
 
-  // Default to rear main camera on mobile phones, front camera on desktop/laptops
+  // Default to rear main camera on phones, front camera on laptops/desktops
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>(() => {
     if (typeof window !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
       return 'environment';
@@ -102,10 +105,11 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     return 'user';
   });
 
-  // Default to 'native' so the phone's full camera sensor resolution is used with zero crop loss
+  // Default to 'native' to match phone camera sensor without wasteful cropping
   const [aspectRatio, setAspectRatio] = useState<AspectRatioId>('native');
   const [zoom, setZoom] = useState<number>(1);
   const [usingHardwareZoom, setUsingHardwareZoom] = useState<boolean>(false);
+  const [stabilizeEnabled, setStabilizeEnabled] = useState<boolean>(true);
   const [showGrid, setShowGrid] = useState<boolean>(false);
   const [mirror, setMirror] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
@@ -147,6 +151,12 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const countdownTimerRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
 
+  // Real-time phone IMU gyroscope stabilization (active during video mode)
+  const { requestGyroPermission, sampleOffset } = useGyroStabilizer(
+    captureMode === 'video' && stabilizeEnabled && sourceMode === 'camera',
+    facingMode === 'user'
+  );
+
   const renderConfigRef = useRef({
     colorModeId,
     vintageFilterId,
@@ -157,6 +167,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     usingHardwareZoom,
     bypassEffects,
     sourceMode,
+    captureMode,
+    stabilizeEnabled,
     isRecording,
   });
 
@@ -171,6 +183,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       usingHardwareZoom,
       bypassEffects,
       sourceMode,
+      captureMode,
+      stabilizeEnabled,
       isRecording,
     };
   }, [
@@ -183,6 +197,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     usingHardwareZoom,
     bypassEffects,
     sourceMode,
+    captureMode,
+    stabilizeEnabled,
     isRecording,
   ]);
 
@@ -195,7 +211,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sampleIndex]);
 
-  // Apply native optical/hardware zoom when supported by the phone's camera sensor
+  // Apply native hardware/optical zoom on the phone camera track whenever supported
   useEffect(() => {
     if (sourceMode !== 'camera' || !streamRef.current) {
       setUsingHardwareZoom(false);
@@ -226,7 +242,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   }, [zoom, sourceMode, cameraStatus]);
 
-  // Open camera negotiated to the phone's true maximum native sensor resolution & continuous autofocus
+  // Open camera using the optimal phone hardware profile for Photo vs Stabilized Video
   const startCamera = useCallback(async () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -243,30 +259,38 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     setCameraError(null);
     setActiveResolution(null);
 
-    // Request highest native sensor resolution (browsers auto-pick exact sensor max up to 4K+)
-    const highResVideoConstraints: MediaTrackConstraints = {
-      facingMode: { ideal: facingMode },
-      width: { ideal: 4096 },
-      height: { ideal: 2160 },
-      frameRate: { ideal: 30, max: 60 },
-    };
+    const isVideoMode = captureMode === 'video';
+
+    // Video mode requests native 1080p 30fps profile so phone HAL activates built-in hardware OIS + EIS smoothly;
+    // Photo mode requests the phone's highest still-sensor resolution up to 4K.
+    const videoConstraints: MediaTrackConstraints = isVideoMode
+      ? {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          frameRate: { ideal: 30, min: 24 },
+        }
+      : {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 4096 },
+          height: { ideal: 2160 },
+          frameRate: { ideal: 30 },
+        };
 
     try {
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: highResVideoConstraints,
-          audio: micEnabled,
+          video: videoConstraints,
+          audio: isVideoMode && micEnabled,
         });
       } catch {
-        // Retry video-only if microphone permission is denied or unavailable
         stream = await navigator.mediaDevices.getUserMedia({
-          video: highResVideoConstraints,
+          video: videoConstraints,
           audio: false,
         });
       }
 
-      // Inspect real phone hardware capabilities and lock onto native max resolution + continuous autofocus
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
         try {
@@ -284,13 +308,19 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           }
 
           const targetConstraints: MediaTrackConstraints = {};
-          if (caps.width?.max && caps.height?.max) {
-            // Respect the phone sensor's real max resolution (safely bounded at 4K UHD for smooth 30fps live feed)
-            const maxW = Math.min(caps.width.max, 4096);
-            const maxH = Math.min(caps.height.max, 3072);
-            targetConstraints.width = { ideal: maxW };
-            targetConstraints.height = { ideal: maxH };
+          if (isVideoMode) {
+            // Keep locked smooth 1080p 30fps for zero-jitter video recording with phone hardware OIS/EIS
+            if (caps.width?.max && caps.height?.max) {
+              targetConstraints.width = { ideal: Math.min(caps.width.max, 1920) };
+              targetConstraints.height = { ideal: Math.min(caps.height.max, 1080) };
+            }
+            targetConstraints.frameRate = { ideal: 30, min: 24 };
+          } else if (caps.width?.max && caps.height?.max) {
+            // Maximize phone sensor resolution for photo clarity
+            targetConstraints.width = { ideal: Math.min(caps.width.max, 4096) };
+            targetConstraints.height = { ideal: Math.min(caps.height.max, 3072) };
           }
+
           if (Object.keys(advancedControls).length > 0) {
             targetConstraints.advanced = [advancedControls as MediaTrackConstraintSet];
           }
@@ -299,7 +329,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             await videoTrack.applyConstraints(targetConstraints).catch(() => {});
           }
         } catch {
-          // Keep initial high-res negotiated stream if applyConstraints is unsupported
+          // Keep initial negotiated stream if applyConstraints is unsupported
         }
       }
 
@@ -319,7 +349,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       setCameraStatus('unavailable');
       setCameraError('Vui lòng cấp quyền truy cập Camera cho trình duyệt để chụp ảnh và quay phim.');
     }
-  }, [facingMode, micEnabled]);
+  }, [captureMode, facingMode, micEnabled]);
 
   useEffect(() => {
     if (sourceMode === 'camera') {
@@ -338,7 +368,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sourceMode, startCamera]);
 
-  // Listen to native video dimension changes (e.g. phone rotation portrait <-> landscape)
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -355,83 +384,116 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, []);
 
-  // Real-time native-resolution canvas viewfinder pipeline
+  // Frame-synced real-time rendering loop: uses requestVideoFrameCallback on live phone camera
+  // so every frame is drawn exactly 1:1 with the sensor (eliminating stutter & duplicate-frame judder)
   useEffect(() => {
-    let frameId = 0;
+    let cancelled = false;
+    let rafId = 0;
+    let vfcId = 0;
 
-    const loop = (now: number) => {
+    const drawFrame = (now: number) => {
       const canvas = canvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (ctx) {
-          const cfg = renderConfigRef.current;
-          const colorMode = getColorModeById(cfg.colorModeId);
-          const vintageFilter = getVintageFilterById(cfg.vintageFilterId);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) return;
 
-          let source: HTMLVideoElement | HTMLImageElement | null = null;
-          let sw = 0;
-          let sh = 0;
-          let animateMotion = false;
+      const cfg = renderConfigRef.current;
+      const colorMode = getColorModeById(cfg.colorModeId);
+      const vintageFilter = getVintageFilterById(cfg.vintageFilterId);
 
-          if (cfg.sourceMode === 'camera' && videoRef.current && videoRef.current.readyState >= 2) {
-            source = videoRef.current;
-            sw = videoRef.current.videoWidth;
-            sh = videoRef.current.videoHeight;
-          } else if (cfg.sourceMode === 'upload' && uploadedImageRef.current?.complete) {
-            source = uploadedImageRef.current;
-            sw = uploadedImageRef.current.naturalWidth;
-            sh = uploadedImageRef.current.naturalHeight;
-          } else if (cfg.sourceMode === 'sample' && sampleImageRef.current?.complete) {
-            source = sampleImageRef.current;
-            sw = sampleImageRef.current.naturalWidth;
-            sh = sampleImageRef.current.naturalHeight;
-            animateMotion = true;
-          }
+      let source: HTMLVideoElement | HTMLImageElement | null = null;
+      let sw = 0;
+      let sh = 0;
+      let animateMotion = false;
 
-          if (source && sw > 0 && sh > 0) {
-            // Dynamically match canvas backing buffer to the phone camera's real pixel dimensions
-            // (Skip resizing mid-recording so MediaRecorder stream stays rock solid)
-            if (!cfg.isRecording) {
-              const targetDims = getCanvasDimensions(cfg.aspectRatio, sw, sh, 2560);
-              if (canvas.width !== targetDims.width || canvas.height !== targetDims.height) {
-                canvas.width = targetDims.width;
-                canvas.height = targetDims.height;
-              }
-            }
-
-            // If hardware optical zoom is active on the phone, avoid double digital zooming
-            const effectiveDigitalZoom =
-              cfg.sourceMode === 'camera' && cfg.usingHardwareZoom ? 1 : cfg.zoom;
-
-            renderProcessedFrame({
-              ctx,
-              source,
-              sourceWidth: sw,
-              sourceHeight: sh,
-              canvasWidth: canvas.width,
-              canvasHeight: canvas.height,
-              mirror: cfg.sourceMode === 'camera' ? cfg.mirror : false,
-              zoom: effectiveDigitalZoom,
-              colorMode,
-              vintageFilter,
-              adjustments: cfg.adjustments,
-              bypassEffects: cfg.bypassEffects,
-              timestampMs: now,
-              animateMotion,
-            });
-          } else {
-            ctx.fillStyle = '#050506';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-          }
-        }
+      if (cfg.sourceMode === 'camera' && videoRef.current && videoRef.current.readyState >= 2) {
+        source = videoRef.current;
+        sw = videoRef.current.videoWidth;
+        sh = videoRef.current.videoHeight;
+      } else if (cfg.sourceMode === 'upload' && uploadedImageRef.current?.complete) {
+        source = uploadedImageRef.current;
+        sw = uploadedImageRef.current.naturalWidth;
+        sh = uploadedImageRef.current.naturalHeight;
+      } else if (cfg.sourceMode === 'sample' && sampleImageRef.current?.complete) {
+        source = sampleImageRef.current;
+        sw = sampleImageRef.current.naturalWidth;
+        sh = sampleImageRef.current.naturalHeight;
+        animateMotion = true;
       }
 
-      frameId = window.requestAnimationFrame(loop);
+      if (source && sw > 0 && sh > 0) {
+        if (!cfg.isRecording) {
+          // Video mode caps backing buffer at 1920px (1080p) for locked zero-drop 30fps;
+          // Photo mode preview renders crisp up to 2560px
+          const previewMaxEdge = cfg.captureMode === 'video' ? 1920 : 2560;
+          const targetDims = getCanvasDimensions(cfg.aspectRatio, sw, sh, previewMaxEdge);
+          if (canvas.width !== targetDims.width || canvas.height !== targetDims.height) {
+            canvas.width = targetDims.width;
+            canvas.height = targetDims.height;
+          }
+        }
+
+        const effectiveDigitalZoom =
+          cfg.sourceMode === 'camera' && cfg.usingHardwareZoom ? 1 : cfg.zoom;
+
+        const useEis =
+          cfg.sourceMode === 'camera' && cfg.captureMode === 'video' && cfg.stabilizeEnabled;
+        const gyro = useEis ? sampleOffset() : undefined;
+
+        renderProcessedFrame({
+          ctx,
+          source,
+          sourceWidth: sw,
+          sourceHeight: sh,
+          canvasWidth: canvas.width,
+          canvasHeight: canvas.height,
+          mirror: cfg.sourceMode === 'camera' ? cfg.mirror : false,
+          zoom: effectiveDigitalZoom,
+          colorMode,
+          vintageFilter,
+          adjustments: cfg.adjustments,
+          bypassEffects: cfg.bypassEffects,
+          timestampMs: now,
+          animateMotion,
+          stabilizeOffset: gyro ? { x: gyro.x, y: gyro.y, overscan: 1.08 } : undefined,
+        });
+      } else {
+        ctx.fillStyle = '#050506';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
     };
 
-    frameId = window.requestAnimationFrame(loop);
-    return () => window.cancelAnimationFrame(frameId);
-  }, []);
+    const videoEl = videoRef.current;
+    const canUseVfc =
+      sourceMode === 'camera' &&
+      cameraStatus === 'ready' &&
+      videoEl !== null &&
+      typeof videoEl.requestVideoFrameCallback === 'function';
+
+    if (canUseVfc && videoEl) {
+      const onVideoFrame = (now: number) => {
+        if (cancelled) return;
+        drawFrame(now);
+        vfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
+      };
+      vfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
+    } else {
+      const onAnimFrame = (now: number) => {
+        if (cancelled) return;
+        drawFrame(now);
+        rafId = window.requestAnimationFrame(onAnimFrame);
+      };
+      rafId = window.requestAnimationFrame(onAnimFrame);
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (vfcId && videoEl && typeof videoEl.cancelVideoFrameCallback === 'function') {
+        videoEl.cancelVideoFrameCallback(vfcId);
+      }
+    };
+  }, [sourceMode, cameraStatus, sampleOffset]);
 
   useEffect(() => {
     if (!isRecording || isPaused) return;
@@ -445,7 +507,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     return () => window.clearInterval(interval);
   }, [isRecording, isPaused]);
 
-  // Tap-to-focus on viewfinder (triggers phone hardware autofocus + Leica focus reticle)
   const handleViewfinderTap = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (trayOpen) {
       setTrayOpen(false);
@@ -467,7 +528,9 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           typeof videoTrack.getCapabilities === 'function' ? videoTrack.getCapabilities() : {}
         ) as ExtendedMediaTrackCapabilities;
         const focusConstraint: Record<string, unknown> = {
-          pointsOfInterest: [{ x: Math.min(1, Math.max(0, relX)), y: Math.min(1, Math.max(0, relY)) }],
+          pointsOfInterest: [
+            { x: Math.min(1, Math.max(0, relX)), y: Math.min(1, Math.max(0, relY)) },
+          ],
         };
         if (caps.focusMode?.includes('single-shot')) {
           focusConstraint.focusMode = 'single-shot';
@@ -483,7 +546,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   };
 
-  // Ultra-sharp native-resolution photo capture (uses phone ImageCapture API when available, or full native sensor frame)
+  // Full native sensor photo capture
   const executePhotoCapture = useCallback(async () => {
     const liveCanvas = canvasRef.current;
     if (!liveCanvas) return;
@@ -506,7 +569,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     let captureW = liveCanvas.width;
     let captureH = liveCanvas.height;
 
-    // Step 1: Attempt full hardware sensor still capture via ImageCapture API (Android Chrome & supported mobile browsers)
     if (sourceMode === 'camera' && streamRef.current) {
       const videoTrack = streamRef.current.getVideoTracks()[0];
       const ImageCaptureCtor = (
@@ -562,12 +624,11 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             bitmap.close();
           }
         } catch {
-          // Fall back gracefully to native live video frame below
+          // Fall back to full native live video frame below
         }
       }
     }
 
-    // Step 2: Native full-resolution video / uploaded image offscreen render (iOS Safari, desktop, or fallback)
     if (!captureBlob) {
       let src: HTMLVideoElement | HTMLImageElement | null = null;
       let sw = 0;
@@ -615,7 +676,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       }
     }
 
-    // Step 3: Final fallback to visible canvas
     if (!captureBlob) {
       captureBlob = await new Promise<Blob | null>((resolve) =>
         liveCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.96)
@@ -645,10 +705,16 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     await onMediaCaptured(record);
   }, [aspectRatio, cameraStatus, onMediaCaptured, savePrefs.shutterSound, sourceMode]);
 
+  // Stabilized, hardware-accelerated mobile video recording
   const startVideoRecording = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas || typeof MediaRecorder === 'undefined') return;
     if (sourceMode === 'camera' && cameraStatus !== 'ready') return;
+
+    // Request iOS gyroscope permission on user gesture when stabilization is enabled
+    if (stabilizeEnabled) {
+      await requestGyroPermission();
+    }
 
     recordStartThumbRef.current = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85)
@@ -666,17 +732,19 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
 
     const composedStream = new MediaStream(combinedTracks);
+
+    // Prioritize hardware-accelerated H.264/MP4 on phones for silky-smooth zero-lag video & native Gallery compatibility
     const preferredTypes = [
-      'video/webm;codecs=vp9,opus',
-      'video/webm;codecs=vp8,opus',
-      'video/webm',
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
       'video/mp4',
+      'video/webm;codecs=h264,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9,opus',
+      'video/webm',
     ];
     const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
 
-    // High bitrate matching native resolution so recorded videos stay sharp
-    const pixelCount = canvas.width * canvas.height;
-    const bitrate = pixelCount >= 2_500_000 ? 12_000_000 : 8_000_000;
+    const bitrate = 7_500_000;
 
     try {
       const recorder = mimeType
@@ -726,7 +794,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start(250);
+      recorder.start(500);
       setIsRecording(true);
       if (savePrefs.shutterSound) {
         playRecordTone(true);
@@ -734,7 +802,15 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     } catch {
       setIsRecording(false);
     }
-  }, [cameraStatus, micEnabled, onMediaCaptured, savePrefs.shutterSound, sourceMode]);
+  }, [
+    cameraStatus,
+    micEnabled,
+    onMediaCaptured,
+    requestGyroPermission,
+    savePrefs.shutterSound,
+    sourceMode,
+    stabilizeEnabled,
+  ]);
 
   const stopVideoRecording = useCallback(() => {
     const rec = mediaRecorderRef.current;
@@ -886,6 +962,22 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     setZoom(1);
   };
 
+  const handleSwitchMode = (mode: CaptureMode) => {
+    if (isRecording) return;
+    setCaptureMode(mode);
+    if (mode === 'video' && stabilizeEnabled) {
+      requestGyroPermission();
+    }
+  };
+
+  const handleToggleStabilize = () => {
+    const next = !stabilizeEnabled;
+    setStabilizeEnabled(next);
+    if (next) {
+      requestGyroPermission();
+    }
+  };
+
   const openTrayAt = (tab: FilterTrayTab) => {
     if (trayOpen && trayTab === tab) {
       setTrayOpen(false);
@@ -950,7 +1042,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           <Camera className="w-9 h-9 text-amber-400" />
           <div className="text-base font-semibold text-zinc-100">Đang mở camera...</div>
           <p className="text-xs text-zinc-400 max-w-xs">
-            Tự động nhận độ phân giải gốc của camera điện thoại
+            Tự động tối ưu theo cảm biến & chống rung camera điện thoại
           </p>
         </div>
       )}
@@ -1015,7 +1107,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               type="button"
               disabled={isRecording}
               onClick={cycleAspectRatio}
-              className="min-h-[40px] min-w-[46px] px-2.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-xs font-mono tabular-nums text-white transition-colors cursor-pointer disabled:opacity-40"
+              className="min-h-[40px] min-w-[44px] px-2.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-xs font-mono tabular-nums text-white transition-colors cursor-pointer disabled:opacity-40"
               title="Tỷ lệ khung hình (Gốc = toàn cảm biến camera)"
             >
               {currentRatioLabel}
@@ -1050,20 +1142,35 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 {timerSec > 0 && <span>{timerSec}s</span>}
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => setMicEnabled((m) => !m)}
-                className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
-                  micEnabled
-                    ? 'bg-amber-400/25 text-amber-300'
-                    : 'bg-black/45 hover:bg-black/65 text-white/70'
-                }`}
-                title={micEnabled ? 'Tắt micro' : 'Bật micro'}
-                aria-label="Bật tắt micro"
-              >
-                {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleStabilize}
+                  className={`min-h-[40px] px-2.5 rounded-xl backdrop-blur-md flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    stabilizeEnabled
+                      ? 'bg-amber-400/25 text-amber-300'
+                      : 'bg-black/45 hover:bg-black/65 text-white/75'
+                  }`}
+                  title="Chống rung điện tử theo cảm biến con quay điện thoại (EIS)"
+                >
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Chống rung</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => setMicEnabled((m) => !m)}
+                  className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
+                    micEnabled
+                      ? 'bg-amber-400/25 text-amber-300'
+                      : 'bg-black/45 hover:bg-black/65 text-white/70'
+                  }`}
+                  title={micEnabled ? 'Tắt micro' : 'Bật micro'}
+                  aria-label="Bật tắt micro"
+                >
+                  {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                </button>
+              </>
             )}
 
             {sourceMode === 'camera' && (
@@ -1084,7 +1191,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           </div>
 
           {/* Center Live Status: Recording Timer OR Active Filter + Native Resolution */}
-          <div className="flex flex-col items-center justify-center min-w-0 px-2 text-center">
+          <div className="flex flex-col items-center justify-center min-w-0 px-1 text-center">
             {isRecording ? (
               <div className="flex items-center gap-2 text-xs sm:text-sm font-mono tabular-nums text-white drop-shadow">
                 <span
@@ -1097,7 +1204,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               </div>
             ) : (
               <>
-                <div className="flex items-center gap-1.5 text-xs text-white/95 drop-shadow truncate max-w-[180px] sm:max-w-xs">
+                <div className="flex items-center gap-1.5 text-xs text-white/95 drop-shadow truncate max-w-[155px] sm:max-w-xs">
                   <span className="font-semibold truncate">
                     {bypassEffects ? 'Ảnh gốc' : activeColorMode.name}
                   </span>
@@ -1115,14 +1222,17 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 {sourceMode === 'camera' && activeResolution && (
                   <div className="text-[10px] font-mono tabular-nums text-white/65 leading-tight mt-0.5">
                     {activeResolution.width}×{activeResolution.height}
+                    {captureMode === 'video' && stabilizeEnabled ? ' · EIS' : ''}
                   </div>
                 )}
               </>
             )}
           </div>
 
-          {/* Right Quick Actions */}
+          {/* Right Quick Actions + In-App Phone Install Button */}
           <div className="flex items-center gap-1.5">
+            {!isRecording && <PWAInstallButton variant="hud" />}
+
             {sourceMode !== 'camera' && (
               <button
                 type="button"
@@ -1169,7 +1279,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                   ? 'bg-amber-400 text-zinc-950'
                   : 'bg-black/45 hover:bg-black/65 text-white/90'
               }`}
-              title="Cài đặt tự động lưu & âm thanh"
+              title="Cài đặt tự động lưu & tải app về điện thoại"
               aria-label="Cài đặt"
             >
               <SlidersHorizontal className="w-4 h-4" />
@@ -1265,7 +1375,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             <button
               type="button"
               disabled={isRecording}
-              onClick={() => setCaptureMode('photo')}
+              onClick={() => handleSwitchMode('photo')}
               className={`min-h-[34px] px-2 text-xs font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-40 relative ${
                 captureMode === 'photo' ? 'text-amber-400' : 'text-white/65 hover:text-white'
               }`}
@@ -1278,7 +1388,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             <button
               type="button"
               disabled={isRecording}
-              onClick={() => setCaptureMode('video')}
+              onClick={() => handleSwitchMode('video')}
               className={`min-h-[34px] px-2 text-xs font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-40 relative ${
                 captureMode === 'video' ? 'text-rose-400' : 'text-white/65 hover:text-white'
               }`}
