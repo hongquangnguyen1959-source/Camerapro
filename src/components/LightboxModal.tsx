@@ -91,10 +91,10 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           <button
             type="button"
             onClick={() => onDownload(item)}
-            className="min-h-[40px] px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+            className="min-h-[40px] px-4 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>Tải về máy</span>
+            <span>Lưu Album</span>
           </button>
           <button
             type="button"

@@ -94,10 +94,51 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  // Keep blob URL alive long enough for mobile DownloadManager to finish saving large HD videos
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+export function canNativeShareFile(mimeType: string, filename: string): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+    return false;
+  }
+  try {
+    const probe = new File([new Blob([''], { type: mimeType })], filename, { type: mimeType });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareOrSaveToAlbum(
+  blob: Blob,
+  filename: string,
+  mimeType: string
+): Promise<'shared' | 'downloaded'> {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+    try {
+      const file = new File([blob], filename, { type: mimeType || blob.type });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: filename,
+        });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return 'shared';
+      }
+      // Fall through to direct download
+    }
+  }
+  triggerBlobDownload(blob, filename);
+  return 'downloaded';
 }
 
 export function formatFileSize(bytes: number): string {

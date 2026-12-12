@@ -8,10 +8,12 @@ import {
 } from './types/camera';
 import { DEFAULT_ADJUSTMENTS } from './lib/filters';
 import {
+  canNativeShareFile,
   deleteMediaItem,
   deleteMediaItems,
   getAllMediaItems,
   saveMediaItem,
+  shareOrSaveToAlbum,
   triggerBlobDownload,
 } from './lib/galleryDb';
 import { CameraStudio } from './components/CameraStudio';
@@ -19,7 +21,7 @@ import { GalleryView } from './components/GalleryView';
 import { LightboxModal } from './components/LightboxModal';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 
-const PREFS_STORAGE_KEY = 'lumina_cam_save_prefs_v1';
+const PREFS_STORAGE_KEY = 'lumina_cam_save_prefs_v2';
 
 function loadInitialSavePrefs(): SavePreferences {
   try {
@@ -28,7 +30,7 @@ function loadInitialSavePrefs(): SavePreferences {
       const parsed = JSON.parse(raw) as Partial<SavePreferences>;
       return {
         autoSaveToGallery: parsed.autoSaveToGallery ?? true,
-        autoDownloadToDevice: parsed.autoDownloadToDevice ?? false,
+        autoDownloadToDevice: parsed.autoDownloadToDevice ?? true,
         shutterSound: parsed.shutterSound ?? true,
       };
     }
@@ -37,7 +39,7 @@ function loadInitialSavePrefs(): SavePreferences {
   }
   return {
     autoSaveToGallery: true,
-    autoDownloadToDevice: false,
+    autoDownloadToDevice: true,
     shutterSound: true,
   };
 }
@@ -69,7 +71,11 @@ export default function App() {
   const [galleryItems, setGalleryItems] = useState<GalleryItemView[]>([]);
   const [galleryLoading, setGalleryLoading] = useState<boolean>(true);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; itemId?: string } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    itemId?: string;
+    record?: GalleryItemRecord;
+  } | null>(null);
   const isOnline = useOnlineStatus();
 
   const itemsRef = useRef<GalleryItemView[]>([]);
@@ -110,15 +116,18 @@ export default function App() {
     };
   }, []);
 
-  const showToast = useCallback((message: string, itemId?: string) => {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setToast({ message, itemId });
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 2800);
-  }, []);
+  const showToast = useCallback(
+    (message: string, itemId?: string, record?: GalleryItemRecord) => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ message, itemId, record });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, 3600);
+    },
+    []
+  );
 
   const handleMediaCaptured = useCallback(
     async (record: GalleryItemRecord) => {
@@ -132,23 +141,28 @@ export default function App() {
 
           if (savePrefs.autoDownloadToDevice) {
             triggerBlobDownload(record.blob, record.filename);
-            showToast(`Đã lưu ${label} vào thư viện và tải về máy`, record.id);
+            showToast(`Đã lưu ${label} vào Album máy`, record.id, record);
           } else {
-            showToast(`Đã lưu ${label} vào thư viện`, record.id);
+            showToast(`Đã lưu ${label} vào thư viện`, record.id, record);
           }
         } catch {
-          showToast(`Không thể lưu ${label}`);
+          if (savePrefs.autoDownloadToDevice) {
+            triggerBlobDownload(record.blob, record.filename);
+            showToast(`Đã lưu ${label} vào Album máy`, undefined, record);
+          } else {
+            showToast(`Không thể lưu ${label}`);
+          }
         }
       } else {
         triggerBlobDownload(record.blob, record.filename);
-        showToast(`Đã tải ${label} về máy`);
+        showToast(`Đã lưu ${label} vào Album máy`, undefined, record);
       }
     },
     [savePrefs.autoDownloadToDevice, savePrefs.autoSaveToGallery, showToast]
   );
 
   const handleDownloadItem = useCallback((item: GalleryItemView) => {
-    triggerBlobDownload(item.blob, item.filename);
+    void shareOrSaveToAlbum(item.blob, item.filename, item.mimeType);
   }, []);
 
   const handleDeleteItem = useCallback(async (id: string) => {
@@ -245,9 +259,27 @@ export default function App() {
 
       {/* Brief Non-blocking Auto-Save Confirmation */}
       {toast && !galleryOpen && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-xl bg-black/85 backdrop-blur-md border border-white/15 shadow-2xl flex items-center gap-2.5 max-w-[90vw]">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-xl bg-black/88 backdrop-blur-md border border-white/15 shadow-2xl flex items-center gap-2.5 max-w-[92vw]">
           <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0" />
           <span className="text-xs text-zinc-100 whitespace-nowrap truncate">{toast.message}</span>
+          {toast.record &&
+            canNativeShareFile(toast.record.mimeType, toast.record.filename) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (toast.record) {
+                    void shareOrSaveToAlbum(
+                      toast.record.blob,
+                      toast.record.filename,
+                      toast.record.mimeType
+                    );
+                  }
+                }}
+                className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Chia sẻ
+              </button>
+            )}
           {toast.itemId && (
             <button
               type="button"

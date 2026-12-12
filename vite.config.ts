@@ -22,7 +22,7 @@ export default defineConfig(() => {
           theme_color: '#070708',
           background_color: '#070708',
           display: 'standalone',
-          orientation: 'portrait',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [

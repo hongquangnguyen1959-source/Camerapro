@@ -438,8 +438,8 @@ export const FilterControlPanel: React.FC<FilterTrayProps> = ({
                 }`}
               >
                 <span className="flex items-center gap-2 text-xs font-medium min-w-0">
-                  <Download className="w-4 h-4 text-zinc-200 shrink-0" />
-                  <span className="truncate">Tự tải về máy</span>
+                  <Download className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span className="truncate">Tự lưu Album máy</span>
                 </span>
                 <span className="text-xs font-semibold shrink-0">
                   {savePrefs.autoDownloadToDevice ? 'Bật' : 'Tắt'}
