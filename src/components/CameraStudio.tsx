@@ -19,6 +19,7 @@ import {
   ChevronRight,
   BarChart3,
   Layers,
+  RotateCw,
 } from 'lucide-react';
 import {
   AspectRatioId,
@@ -165,6 +166,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const [cameraStatus, setCameraStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isSwitchingCamera, setIsSwitchingCamera] = useState<boolean>(false);
+  const [isLandscapeLocked, setIsLandscapeLocked] = useState<boolean>(false);
   const [activeResolution, setActiveResolution] = useState<{ width: number; height: number } | null>(
     null
   );
@@ -298,21 +300,26 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   }, [zoom, sourceMode, cameraStatus]);
 
-  // Track real-time screen resize & phone orientation changes (portrait <-> landscape)
+  // Track real-time screen resize, fullscreen state & phone orientation changes (portrait <-> landscape)
   useEffect(() => {
     const updateViewport = () => {
       setViewportSize({
         width: window.innerWidth,
         height: window.innerHeight,
       });
+      const inFs = Boolean(document.fullscreenElement);
+      const isLand = window.innerWidth > window.innerHeight;
+      setIsLandscapeLocked(inFs && isLand);
     };
     updateViewport();
     window.addEventListener('resize', updateViewport);
     window.addEventListener('orientationchange', updateViewport);
+    document.addEventListener('fullscreenchange', updateViewport);
     screen.orientation?.addEventListener?.('change', updateViewport);
     return () => {
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('orientationchange', updateViewport);
+      document.removeEventListener('fullscreenchange', updateViewport);
       screen.orientation?.removeEventListener?.('change', updateViewport);
     };
   }, []);
@@ -1224,20 +1231,75 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   };
 
+  const toggleLandscapeMode = async () => {
+    const orientationApi = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+      unlock?: () => void;
+    };
+
+    try {
+      if (document.fullscreenElement) {
+        orientationApi?.unlock?.();
+        await document.exitFullscreen?.();
+        setIsLandscapeLocked(false);
+        return;
+      }
+
+      if (document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      }
+      if (typeof orientationApi?.lock === 'function') {
+        await orientationApi.lock('landscape');
+        setIsLandscapeLocked(true);
+      } else {
+        // Fallback for browsers without orientation.lock (e.g., iOS Safari): switch to 16:9 widescreen framing
+        setAspectRatio((prev) => (prev === '16:9' ? 'native' : '16:9'));
+      }
+    } catch {
+      // If fullscreen/orientation lock is restricted, toggle 16:9 widescreen cleanly
+      setAspectRatio((prev) => (prev === '16:9' ? 'native' : '16:9'));
+    }
+  };
+
+  // Re-sync camera sensor orientation if the phone rotates while idle and the browser stream stays sideways
+  useEffect(() => {
+    if (sourceMode !== 'camera' || cameraStatus !== 'ready' || isRecording) return;
+    const timer = window.setTimeout(() => {
+      const v = videoRef.current;
+      if (!v || v.videoWidth === 0 || v.videoHeight === 0) return;
+      const screenIsLand = viewportSize.width > viewportSize.height;
+      const videoIsLand = v.videoWidth > v.videoHeight;
+      if (screenIsLand !== videoIsLand && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
+        startCamera();
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [viewportSize.width, viewportSize.height, sourceMode, cameraStatus, isRecording, startCamera]);
+
   const activeLut = getLutById(lutId);
   const currentLens = LENS_STEPS.find((l) => l.zoom === zoom) ?? LENS_STEPS[0];
   const currentRatioLabel = ASPECT_RATIOS.find((r) => r.id === aspectRatio)?.label ?? aspectRatio;
   const shutterSpeedText = `1/${fps * 2}`;
 
-  // Authentic Blackmagic landscape mode when rotating phone horizontally
-  const isPhoneLandscape = viewportSize.width > viewportSize.height && viewportSize.height < 560;
+  // Authentic Blackmagic landscape mode when phone is held horizontally
+  const isPhoneLandscape = viewportSize.width > viewportSize.height && viewportSize.height < 600;
 
-  // Pixel-exact 1:1 square-pixel viewfinder dimensions — mathematically prevents ANY stretching or distortion
+  // Stage dimensions (full-bleed up to right rail in landscape, full viewport in portrait)
+  const rightRailWidth = isPhoneLandscape ? 80 : 0;
+  const stageWidth = Math.max(1, viewportSize.width - rightRailWidth);
+  const stageHeight = Math.max(1, viewportSize.height);
+
+  // Pixel-exact 1:1 square-pixel viewfinder dimensions:
+  // - 'native': Math.max (proportional edge-to-edge full-bleed cover, ZERO black bars & ZERO stretching!)
+  // - custom ratio ('16:9', '4:3', '3:4', '1:1'): Math.min so exact crop frame is cleanly visible
   const safeBufW = Math.max(1, canvasBufferSize.width);
   const safeBufH = Math.max(1, canvasBufferSize.height);
-  const fitScale = Math.min(viewportSize.width / safeBufW, viewportSize.height / safeBufH);
-  const displayWidth = Math.max(1, Math.round(safeBufW * fitScale));
-  const displayHeight = Math.max(1, Math.round(safeBufH * fitScale));
+  const scaleFactor =
+    aspectRatio === 'native'
+      ? Math.max(stageWidth / safeBufW, stageHeight / safeBufH)
+      : Math.min(stageWidth / safeBufW, stageHeight / safeBufH);
+  const displayWidth = Math.max(1, Math.round(safeBufW * scaleFactor));
+  const displayHeight = Math.max(1, Math.round(safeBufH * scaleFactor));
 
   return (
     <div className="fixed inset-0 w-full h-full bg-black overflow-hidden select-none">
@@ -1251,8 +1313,12 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         className="hidden"
       />
 
-      {/* FULL-SCREEN DISTORTION-FREE LIVE VIEWFINDER (1:1 Square Pixel Aspect Lock) */}
-      <div className="absolute inset-0 flex items-center justify-center bg-black overflow-hidden">
+      {/* FULL-BLEED DISTORTION-FREE LIVE VIEWFINDER (1:1 Square Pixel Cover Lock) */}
+      <div
+        className={`absolute top-0 bottom-0 left-0 flex items-center justify-center bg-black overflow-hidden ${
+          isPhoneLandscape ? 'right-20' : 'right-0'
+        }`}
+      >
         <div
           className="relative shrink-0 overflow-hidden bg-black"
           style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
@@ -1270,29 +1336,29 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               style={{ left: focusPoint.x, top: focusPoint.y }}
             />
           )}
-
-          {/* Optical Frame Guides aligned pixel-perfectly to actual captured frame */}
-          {frameGuide === 'thirds' && (
-            <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
-              <div className="border-r border-b border-white/20" />
-              <div className="border-r border-b border-white/20" />
-              <div className="border-b border-white/20" />
-              <div className="border-r border-b border-white/20" />
-              <div className="border-r border-b border-white/20" />
-              <div className="border-b border-white/20" />
-              <div className="border-r border-white/20" />
-              <div className="border-r border-white/20" />
-              <div />
-            </div>
-          )}
-
-          {frameGuide === 'cinema' && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">
-              <div className="h-[13%] bg-black/55 border-b border-white/35" />
-              <div className="h-[13%] bg-black/55 border-t border-white/35" />
-            </div>
-          )}
         </div>
+
+        {/* Optical Frame Guides aligned cleanly over the visible full-bleed stage */}
+        {frameGuide === 'thirds' && (
+          <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+            <div className="border-r border-b border-white/18" />
+            <div className="border-r border-b border-white/18" />
+            <div className="border-b border-white/18" />
+            <div className="border-r border-b border-white/18" />
+            <div className="border-r border-b border-white/18" />
+            <div className="border-b border-white/18" />
+            <div className="border-r border-white/18" />
+            <div className="border-r border-white/18" />
+            <div />
+          </div>
+        )}
+
+        {frameGuide === 'cinema' && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">
+            <div className="h-[13%] bg-black/55 border-b border-white/35" />
+            <div className="h-[13%] bg-black/55 border-t border-white/35" />
+          </div>
+        )}
       </div>
 
       {/* Camera Loading / Permission Prompt */}
@@ -1367,8 +1433,10 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           BLACKMAGIC CINEMA TOP TELEMETRY BAR (Adapts seamlessly in Portrait & Landscape)
          ===================================================================== */}
       <header
-        className={`absolute top-0 left-0 z-20 bg-[#09090C]/88 backdrop-blur-md border-b border-white/10 pt-[max(env(safe-area-inset-top,0px),0px)] ${
-          isPhoneLandscape ? 'right-20' : 'right-0'
+        className={`absolute top-0 left-0 z-20 pt-[max(env(safe-area-inset-top,0px),0px)] ${
+          isPhoneLandscape
+            ? 'right-20 bg-gradient-to-b from-black/78 via-black/45 to-transparent'
+            : 'right-0 bg-[#09090C]/85 backdrop-blur-md border-b border-white/10'
         }`}
       >
         {/* Row 1: Authentic Blackmagic Telemetry Readouts (LENS / FPS / SHUTTER / TIMECODE / ISO / WB / LUT) */}
@@ -1484,18 +1552,33 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             </button>
 
             {isPhoneLandscape && (
-              <button
-                type="button"
-                onClick={() => openTrayAt('settings')}
-                className={`min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                  trayOpen && trayTab === 'settings'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-white/8 hover:bg-white/14 text-zinc-200'
-                }`}
-                aria-label="Cài đặt"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={toggleLandscapeMode}
+                  className={`min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                    isLandscapeLocked
+                      ? 'bg-blue-600/30 text-blue-300'
+                      : 'bg-white/10 hover:bg-white/18 text-zinc-200'
+                  }`}
+                  title="Thoát / Khóa xoay ngang toàn màn hình"
+                  aria-label="Xoay màn hình"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openTrayAt('settings')}
+                  className={`min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                    trayOpen && trayTab === 'settings'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white/10 hover:bg-white/18 text-zinc-200'
+                  }`}
+                  aria-label="Cài đặt"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1504,6 +1587,17 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         {!isPhoneLandscape && (
           <div className="max-w-5xl mx-auto px-2 sm:px-4 py-1.5 border-t border-white/8 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                disabled={isRecording}
+                onClick={toggleLandscapeMode}
+                className="min-h-[32px] px-2 rounded-md bg-blue-600/25 hover:bg-blue-600/40 text-[11px] font-medium text-blue-300 flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-40"
+                title="Xoay ngang toàn màn hình chuẩn Blackmagic"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>Ngang</span>
+              </button>
+
               <button
                 type="button"
                 disabled={isRecording}
@@ -1752,10 +1846,69 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             </div>
           </aside>
 
-          {/* Landscape Bottom Overlay (Histogram + Quick LUT Switcher OR Expandable Tray) */}
+          {/* Authentic Blackmagic Right-Edge Translucent Vertical LUT Wheel in Landscape */}
+          {trayOpen && trayTab === 'lut' && (
+            <div className="absolute top-0 bottom-0 right-20 z-20 w-56 sm:w-64 bg-gradient-to-l from-black/88 via-black/62 to-transparent flex flex-col">
+              {/* Iconic Top Blue ON / OFF Block */}
+              <div className="pt-11 px-2.5 pb-2 flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onToggleLutEnabled(!lutEnabled)}
+                  className={`min-h-[34px] px-4 rounded-lg text-xs font-mono font-bold tracking-wide transition-colors cursor-pointer ${
+                    lutEnabled
+                      ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/40'
+                      : 'bg-zinc-800/90 text-zinc-400'
+                  }`}
+                >
+                  {lutEnabled ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrayOpen(false)}
+                  className="min-h-[34px] px-2.5 rounded-lg bg-black/65 hover:bg-black/85 border border-white/15 text-[11px] text-zinc-200 cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+
+              {/* Vertical Scrollable 30 LUT Strip */}
+              <div className="flex-1 overflow-y-auto px-2.5 py-1 space-y-1 no-scrollbar">
+                {LUT_PRESETS.map((lut) => {
+                  const selected = lutEnabled && lutId === lut.id;
+                  return (
+                    <button
+                      key={lut.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectLut(lut.id);
+                        if (!lutEnabled) onToggleLutEnabled(true);
+                      }}
+                      className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-lg flex items-center justify-end gap-2 text-right transition-all cursor-pointer ${
+                        selected
+                          ? 'bg-black/85 text-white border border-blue-400/80 shadow-lg'
+                          : 'text-zinc-300/90 hover:text-white hover:bg-black/45 border border-transparent'
+                      }`}
+                    >
+                      <span className="text-[11px] font-medium truncate">
+                        {lut.code} · {lut.name}
+                      </span>
+                      <span
+                        className="w-4 h-4 rounded-sm shrink-0 border border-white/25"
+                        style={{
+                          background: `linear-gradient(135deg, ${lut.swatch[0]}, ${lut.swatch[1]}, ${lut.swatch[2]})`,
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Landscape Bottom Overlay (Histogram + Quick LUT Switcher OR Non-LUT Settings/ISO/WB Tray) */}
           <div className="absolute left-3 right-24 bottom-2.5 z-20 pointer-events-none">
             <div className="pointer-events-auto">
-              {trayOpen ? (
+              {trayOpen && trayTab !== 'lut' ? (
                 <FilterControlPanel
                   activeTab={trayTab}
                   onChangeTab={setTrayTab}
@@ -1775,38 +1928,40 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 <div className="flex items-end justify-between gap-2">
                   {showHistogram ? <LiveHistogram data={histogramData} /> : <div />}
 
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-black/70 backdrop-blur-md border border-white/12 max-w-[65%]">
-                    <button
-                      type="button"
-                      onClick={() => stepLut(-1)}
-                      className="min-h-[32px] min-w-[30px] rounded-lg hover:bg-white/12 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
-                      aria-label="LUT trước"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openTrayAt('lut')}
-                      className="min-h-[32px] px-2 rounded-lg hover:bg-white/10 flex items-center gap-2 min-w-0 cursor-pointer"
-                    >
-                      <div className="flex flex-col w-1.5 h-4 rounded-xs overflow-hidden shrink-0">
-                        <span className="flex-1" style={{ backgroundColor: activeLut.swatch[0] }} />
-                        <span className="flex-1" style={{ backgroundColor: activeLut.swatch[1] }} />
-                        <span className="flex-1" style={{ backgroundColor: activeLut.swatch[2] }} />
-                      </div>
-                      <span className="text-[11px] font-semibold text-white truncate">
-                        {lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'LUT Đang tắt'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => stepLut(1)}
-                      className="min-h-[32px] min-w-[30px] rounded-lg hover:bg-white/12 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
-                      aria-label="LUT tiếp theo"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {!trayOpen && (
+                    <div className="flex items-center gap-1 p-1 rounded-xl bg-black/60 backdrop-blur-md border border-white/12 max-w-[65%]">
+                      <button
+                        type="button"
+                        onClick={() => stepLut(-1)}
+                        className="min-h-[32px] min-w-[30px] rounded-lg hover:bg-white/12 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
+                        aria-label="LUT trước"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openTrayAt('lut')}
+                        className="min-h-[32px] px-2 rounded-lg hover:bg-white/10 flex items-center gap-2 min-w-0 cursor-pointer"
+                      >
+                        <div className="flex flex-col w-1.5 h-4 rounded-xs overflow-hidden shrink-0">
+                          <span className="flex-1" style={{ backgroundColor: activeLut.swatch[0] }} />
+                          <span className="flex-1" style={{ backgroundColor: activeLut.swatch[1] }} />
+                          <span className="flex-1" style={{ backgroundColor: activeLut.swatch[2] }} />
+                        </div>
+                        <span className="text-[11px] font-semibold text-white truncate">
+                          {lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'LUT Đang tắt'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => stepLut(1)}
+                        className="min-h-[32px] min-w-[30px] rounded-lg hover:bg-white/12 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0"
+                        aria-label="LUT tiếp theo"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
