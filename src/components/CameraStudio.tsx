@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Camera,
-  Video,
   SwitchCamera,
   Grid3X3,
   Timer,
@@ -9,12 +7,14 @@ import {
   Mic,
   MicOff,
   Eye,
-  Upload,
   Pause,
   Play,
   Image as ImageIcon,
   Square,
-  AlertCircle,
+  SlidersHorizontal,
+  Camera,
+  RefreshCw,
+  Upload,
 } from 'lucide-react';
 import {
   AspectRatioId,
@@ -38,45 +38,76 @@ import {
 } from '../lib/filters';
 import { formatDuration } from '../lib/galleryDb';
 import { playCountdownBeep, playRecordTone, playShutterSound } from '../lib/sound';
+import { FilterControlPanel, FilterTrayTab } from './FilterControlPanel';
 
 interface CameraStudioProps {
   colorModeId: ColorModeId;
+  onSelectColorMode: (id: ColorModeId) => void;
   vintageFilterId: VintageFilterId;
+  onSelectVintageFilter: (id: VintageFilterId) => void;
   adjustments: ManualAdjustments;
+  onChangeAdjustments: (next: ManualAdjustments) => void;
   savePrefs: SavePreferences;
+  onChangeSavePrefs: (next: SavePreferences) => void;
   latestItem: GalleryItemView | null;
+  galleryCount: number;
+  galleryTotalBytes: number;
   onMediaCaptured: (record: GalleryItemRecord) => Promise<void>;
   onOpenGallery: () => void;
-  onOpenLatestLightbox: () => void;
 }
 
 const ZOOM_LEVELS = [1, 1.5, 2, 3];
 
 export const CameraStudio: React.FC<CameraStudioProps> = ({
   colorModeId,
+  onSelectColorMode,
   vintageFilterId,
+  onSelectVintageFilter,
   adjustments,
+  onChangeAdjustments,
   savePrefs,
+  onChangeSavePrefs,
   latestItem,
+  galleryCount,
+  galleryTotalBytes,
   onMediaCaptured,
   onOpenGallery,
-  onOpenLatestLightbox,
 }) => {
   const [captureMode, setCaptureMode] = useState<CaptureMode>('photo');
   const [sourceMode, setSourceMode] = useState<SourceMode>('camera');
   const [sampleIndex, setSampleIndex] = useState<number>(0);
-  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [aspectRatio, setAspectRatio] = useState<AspectRatioId>('16:9');
+
+  // Default rear camera on mobile phones, front camera on laptops/desktops
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>(() => {
+    if (typeof window !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
+      return 'environment';
+    }
+    return 'user';
+  });
+  const [aspectRatio, setAspectRatio] = useState<AspectRatioId>(() => {
+    if (typeof window !== 'undefined' && window.innerHeight > window.innerWidth) {
+      return '3:4';
+    }
+    return '16:9';
+  });
   const [zoom, setZoom] = useState<number>(1);
-  const [showGrid, setShowGrid] = useState<boolean>(true);
-  const [mirror, setMirror] = useState<boolean>(true);
+  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [mirror, setMirror] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
+      return false;
+    }
+    return true;
+  });
   const [timerSec, setTimerSec] = useState<TimerOption>(0);
   const [micEnabled, setMicEnabled] = useState<boolean>(true);
   const [bypassEffects, setBypassEffects] = useState<boolean>(false);
 
+  // Floating filter tray state (compact, toggleable so camera viewfinder stays 100% dominant)
+  const [trayOpen, setTrayOpen] = useState<boolean>(false);
+  const [trayTab, setTrayTab] = useState<FilterTrayTab>('vintage');
+
   const [cameraStatus, setCameraStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
 
   const [countdown, setCountdown] = useState<number | null>(null);
   const [flashActive, setFlashActive] = useState<boolean>(false);
@@ -97,7 +128,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const recordDurationRef = useRef<number>(0);
   const countdownTimerRef = useRef<number | null>(null);
 
-  // Refs synced with latest filter state for zero-restart rAF loop
   const renderConfigRef = useRef({
     colorModeId,
     vintageFilterId,
@@ -122,7 +152,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [colorModeId, vintageFilterId, adjustments, aspectRatio, mirror, zoom, bypassEffects, sourceMode]);
 
-  // Load current studio sample scene into offscreen Image
   useEffect(() => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -132,7 +161,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sampleIndex]);
 
-  // Start / restart webcam when in live camera mode
+  // Immediately open live camera on startup!
   const startCamera = useCallback(async () => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -141,8 +170,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setCameraStatus('unavailable');
-      setCameraError('Trình duyệt không hỗ trợ truy cập camera trực tiếp. Đã chuyển sang Ảnh mẫu studio.');
-      setSourceMode('sample');
+      setCameraError('Trình duyệt không hỗ trợ camera trực tiếp hoặc chưa chạy qua HTTPS.');
       return;
     }
 
@@ -150,14 +178,27 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     setCameraError(null);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: facingMode },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: micEnabled,
-      });
+      // Request video + audio when mic is enabled; gracefully retry video-only if mic is denied
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: micEnabled,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+          },
+          audio: false,
+        });
+      }
 
       streamRef.current = stream;
       if (videoRef.current) {
@@ -166,10 +207,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       }
       setCameraStatus('ready');
     } catch {
-      // Fallback gracefully to Studio Sample mode if no physical camera / permission denied
       setCameraStatus('unavailable');
-      setCameraError('Không tìm thấy camera hoặc chưa cấp quyền. Bạn có thể thử ngay mọi bộ lọc với Ảnh mẫu.');
-      setSourceMode('sample');
+      setCameraError('Vui lòng cấp quyền truy cập Camera cho trình duyệt để chụp ảnh và quay phim.');
     }
   }, [facingMode, micEnabled]);
 
@@ -189,7 +228,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sourceMode, startCamera]);
 
-  // Sync canvas dimensions whenever aspect ratio changes
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -198,7 +236,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     canvas.height = height;
   }, [aspectRatio]);
 
-  // Real-time 60fps canvas rendering pipeline
+  // 60fps real-time canvas viewfinder pipeline
   useEffect(() => {
     let frameId = 0;
 
@@ -224,7 +262,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             source = uploadedImageRef.current;
             sw = uploadedImageRef.current.naturalWidth;
             sh = uploadedImageRef.current.naturalHeight;
-          } else if (sampleImageRef.current?.complete) {
+          } else if (cfg.sourceMode === 'sample' && sampleImageRef.current?.complete) {
             source = sampleImageRef.current;
             sw = sampleImageRef.current.naturalWidth;
             sh = sampleImageRef.current.naturalHeight;
@@ -249,7 +287,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               animateMotion,
             });
           } else {
-            ctx.fillStyle = '#0B0B0D';
+            ctx.fillStyle = '#050506';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
           }
         }
@@ -262,7 +300,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     return () => window.cancelAnimationFrame(frameId);
   }, []);
 
-  // Recording elapsed timer
   useEffect(() => {
     if (!isRecording || isPaused) return;
     const interval = window.setInterval(() => {
@@ -278,13 +315,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const executePhotoCapture = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (sourceMode === 'camera' && cameraStatus !== 'ready') return;
 
     if (savePrefs.shutterSound) {
       playShutterSound();
     }
 
     setFlashActive(true);
-    window.setTimeout(() => setFlashActive(false), 160);
+    window.setTimeout(() => setFlashActive(false), 150);
 
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.94)
@@ -312,13 +350,21 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
 
     await onMediaCaptured(record);
-  }, [aspectRatio, colorModeId, onMediaCaptured, savePrefs.shutterSound, vintageFilterId]);
+  }, [
+    aspectRatio,
+    cameraStatus,
+    colorModeId,
+    onMediaCaptured,
+    savePrefs.shutterSound,
+    sourceMode,
+    vintageFilterId,
+  ]);
 
   const startVideoRecording = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas || typeof MediaRecorder === 'undefined') return;
+    if (sourceMode === 'camera' && cameraStatus !== 'ready') return;
 
-    // Capture a thumbnail frame right as recording begins
     recordStartThumbRef.current = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8)
     );
@@ -326,7 +372,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     const canvasStream = canvas.captureStream(30);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
-    // Attach live mic audio if available & enabled
     if (sourceMode === 'camera' && micEnabled && streamRef.current) {
       streamRef.current.getAudioTracks().forEach((track) => {
         if (track.readyState === 'live') {
@@ -400,7 +445,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     } catch {
       setIsRecording(false);
     }
-  }, [micEnabled, onMediaCaptured, savePrefs.shutterSound, sourceMode]);
+  }, [cameraStatus, micEnabled, onMediaCaptured, savePrefs.shutterSound, sourceMode]);
 
   const stopVideoRecording = useCallback(() => {
     const rec = mediaRecorderRef.current;
@@ -428,6 +473,11 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   }, []);
 
   const triggerPrimaryAction = useCallback(() => {
+    if (sourceMode === 'camera' && cameraStatus !== 'ready') {
+      startCamera();
+      return;
+    }
+
     if (countdown !== null) {
       if (countdownTimerRef.current) {
         window.clearInterval(countdownTimerRef.current);
@@ -446,7 +496,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       return;
     }
 
-    // Photo capture (with optional countdown timer)
     if (timerSec > 0) {
       let remaining = timerSec;
       setCountdown(remaining);
@@ -471,17 +520,19 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       executePhotoCapture();
     }
   }, [
+    cameraStatus,
     captureMode,
     countdown,
     executePhotoCapture,
     isRecording,
     savePrefs.shutterSound,
+    sourceMode,
+    startCamera,
     startVideoRecording,
     stopVideoRecording,
     timerSec,
   ]);
 
-  // Keyboard shortcuts: Space to capture/record, G for grid
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -498,7 +549,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [triggerPrimaryAction]);
 
-  // Cleanup timer on unmount
   useEffect(() => {
     return () => {
       if (countdownTimerRef.current) {
@@ -517,7 +567,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     const img = new Image();
     img.onload = () => {
       uploadedImageRef.current = img;
-      setUploadedFileName(file.name);
       setSourceMode('upload');
     };
     img.src = url;
@@ -526,22 +575,39 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
   const cycleTimer = () => {
     const order: TimerOption[] = [0, 3, 10];
-    const next = order[(order.indexOf(timerSec) + 1) % order.length];
-    setTimerSec(next);
+    setTimerSec(order[(order.indexOf(timerSec) + 1) % order.length]);
   };
 
   const cycleAspectRatio = () => {
     const idx = ASPECT_RATIOS.findIndex((r) => r.id === aspectRatio);
-    const next = ASPECT_RATIOS[(idx + 1) % ASPECT_RATIOS.length];
-    setAspectRatio(next.id);
+    setAspectRatio(ASPECT_RATIOS[(idx + 1) % ASPECT_RATIOS.length].id);
+  };
+
+  const handleFlipCamera = () => {
+    if (sourceMode !== 'camera') {
+      setSourceMode('camera');
+      return;
+    }
+    const next = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(next);
+    setMirror(next === 'user');
+  };
+
+  const openTrayAt = (tab: FilterTrayTab) => {
+    if (trayOpen && trayTab === tab) {
+      setTrayOpen(false);
+    } else {
+      setTrayTab(tab);
+      setTrayOpen(true);
+    }
   };
 
   const activeColorMode = getColorModeById(colorModeId);
   const activeVintage = getVintageFilterById(vintageFilterId);
 
   return (
-    <section className="flex-1 flex flex-col min-w-0 bg-[#070708] overflow-hidden">
-      {/* Hidden source video element & file uploader */}
+    <div className="relative w-full h-dvh bg-black overflow-hidden select-none">
+      {/* Hidden video feed & optional local image input */}
       <video ref={videoRef} playsInline muted className="hidden" />
       <input
         ref={fileInputRef}
@@ -551,226 +617,177 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         className="hidden"
       />
 
-      {/* Top Viewfinder Utility Bar */}
-      <div className="px-4 py-2.5 border-b border-white/8 flex flex-wrap items-center justify-between gap-2 bg-[#0B0B0D] shrink-0">
-        {/* Source Switcher (Camera / Studio Sample / Upload) */}
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#16161A]">
-          <button
-            type="button"
-            disabled={isRecording}
-            onClick={() => setSourceMode('camera')}
-            className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 ${
-              sourceMode === 'camera'
-                ? 'bg-zinc-100 text-zinc-950'
-                : 'text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            Camera trực tiếp
-          </button>
-          <button
-            type="button"
-            disabled={isRecording}
-            onClick={() => setSourceMode('sample')}
-            className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 ${
-              sourceMode === 'sample'
-                ? 'bg-zinc-100 text-zinc-950'
-                : 'text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            Ảnh mẫu
-          </button>
-          <button
-            type="button"
-            disabled={isRecording}
-            onClick={() => fileInputRef.current?.click()}
-            className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 ${
-              sourceMode === 'upload'
-                ? 'bg-zinc-100 text-zinc-950'
-                : 'text-zinc-400 hover:text-zinc-100'
-            }`}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Tải ảnh</span>
-          </button>
-        </div>
+      {/* Full-Screen Live Camera Viewfinder */}
+      <div className="absolute inset-0 flex items-center justify-center bg-black">
+        <canvas
+          ref={canvasRef}
+          onClick={() => {
+            if (trayOpen) setTrayOpen(false);
+          }}
+          className="w-full h-full object-cover"
+        />
 
-        {/* Optical Quick Toggles */}
-        <div className="flex items-center gap-1.5">
-          {sourceMode === 'sample' && (
-            <button
-              type="button"
-              onClick={() => setSampleIndex((i) => (i + 1) % SAMPLE_SCENES.length)}
-              className="min-h-[36px] px-3 rounded-lg bg-[#16161A] hover:bg-[#202026] text-xs font-medium text-zinc-200 flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
-              title="Đổi khung cảnh mẫu"
-            >
-              <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
-              <span>{SAMPLE_SCENES[sampleIndex].name}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={isRecording}
-            onClick={cycleAspectRatio}
-            className="min-h-[36px] min-w-[48px] px-2.5 rounded-lg bg-[#16161A] hover:bg-[#202026] text-xs font-mono tabular-nums text-zinc-200 transition-colors cursor-pointer disabled:opacity-40"
-            title="Tỷ lệ khung hình"
-          >
-            {aspectRatio}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowGrid((g) => !g)}
-            className={`min-h-[36px] min-w-[36px] px-2 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-              showGrid
-                ? 'bg-amber-400/15 text-amber-400'
-                : 'bg-[#16161A] text-zinc-400 hover:text-zinc-200'
-            }`}
-            title="Lưới bố cục 3×3 (G)"
-            aria-label="Bật tắt lưới bố cục 3×3"
-          >
-            <Grid3X3 className="w-4 h-4" />
-          </button>
-
-          {sourceMode === 'camera' && (
-            <button
-              type="button"
-              onClick={() => setMirror((m) => !m)}
-              className={`min-h-[36px] min-w-[36px] px-2 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                mirror
-                  ? 'bg-amber-400/15 text-amber-400'
-                  : 'bg-[#16161A] text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Lật gương"
-              aria-label="Lật gương camera"
-            >
-              <FlipHorizontal2 className="w-4 h-4" />
-            </button>
-          )}
-
-          {captureMode === 'photo' ? (
-            <button
-              type="button"
-              onClick={cycleTimer}
-              className={`min-h-[36px] px-2.5 rounded-lg flex items-center gap-1 text-xs font-mono tabular-nums transition-colors cursor-pointer ${
-                timerSec > 0
-                  ? 'bg-amber-400/15 text-amber-400'
-                  : 'bg-[#16161A] text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Hẹn giờ chụp"
-            >
-              <Timer className="w-3.5 h-3.5" />
-              <span>{timerSec > 0 ? `${timerSec}s` : 'Tắt'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isRecording}
-              onClick={() => setMicEnabled((m) => !m)}
-              className={`min-h-[36px] min-w-[36px] px-2 rounded-lg flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
-                micEnabled
-                  ? 'bg-amber-400/15 text-amber-400'
-                  : 'bg-[#16161A] text-zinc-400 hover:text-zinc-200'
-              }`}
-              title={micEnabled ? 'Tắt micro khi quay' : 'Bật micro khi quay'}
-              aria-label="Bật tắt micro"
-            >
-              {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-            </button>
-          )}
-
-          {/* Press & hold to compare Original vs Graded */}
-          <button
-            type="button"
-            onPointerDown={() => setBypassEffects(true)}
-            onPointerUp={() => setBypassEffects(false)}
-            onPointerLeave={() => setBypassEffects(false)}
-            onPointerCancel={() => setBypassEffects(false)}
-            className={`min-h-[36px] px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors select-none cursor-pointer ${
-              bypassEffects
-                ? 'bg-zinc-100 text-zinc-950'
-                : 'bg-[#16161A] text-zinc-300 hover:bg-[#202026]'
-            }`}
-            title="Nhấn giữ để xem ảnh gốc trước khi chỉnh màu"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Giữ xem gốc</span>
-          </button>
-        </div>
+        {/* Rule of Thirds Optical Grid */}
+        {showGrid && (
+          <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+            <div className="border-r border-b border-white/25" />
+            <div className="border-r border-b border-white/25" />
+            <div className="border-b border-white/25" />
+            <div className="border-r border-b border-white/25" />
+            <div className="border-r border-b border-white/25" />
+            <div className="border-b border-white/25" />
+            <div className="border-r border-white/25" />
+            <div className="border-r border-white/25" />
+            <div />
+          </div>
+        )}
       </div>
 
-      {/* Camera fallback notice when webcam isn't available */}
-      {cameraError && sourceMode === 'sample' && (
-        <div className="px-4 py-2 bg-[#141418] border-b border-white/8 flex items-center justify-between gap-3 text-xs text-zinc-300">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span className="truncate">{cameraError}</span>
+      {/* Camera Loading / Permission Prompt Overlay */}
+      {sourceMode === 'camera' && cameraStatus === 'loading' && (
+        <div className="absolute inset-0 z-10 bg-black/85 flex flex-col items-center justify-center gap-3 p-6 text-center">
+          <Camera className="w-9 h-9 text-amber-400" />
+          <div className="text-base font-semibold text-zinc-100">Đang mở camera...</div>
+          <p className="text-xs text-zinc-400 max-w-xs">
+            Cho phép quyền truy cập máy ảnh để chụp và quay phim ngay lập tức
+          </p>
+        </div>
+      )}
+
+      {sourceMode === 'camera' && cameraStatus === 'unavailable' && (
+        <div className="absolute inset-0 z-10 bg-[#070708]/95 flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-[#141418] border border-white/10 flex items-center justify-center">
+            <Camera className="w-7 h-7 text-amber-400" />
+          </div>
+          <div className="space-y-1.5 max-w-sm">
+            <h1 className="text-lg font-semibold text-zinc-100">Chưa kết nối được Camera</h1>
+            <p className="text-xs text-zinc-400 leading-relaxed">{cameraError}</p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={startCamera}
+              className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Mở lại Camera</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/16 text-zinc-100 text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Chọn ảnh từ máy</span>
+            </button>
           </div>
           <button
             type="button"
-            onClick={() => {
-              setCameraError(null);
-              setSourceMode('camera');
-            }}
-            className="text-amber-400 hover:text-amber-300 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setSourceMode('sample')}
+            className="text-xs text-zinc-400 hover:text-zinc-200 underline underline-offset-4 cursor-pointer"
           >
-            Thử lại camera
+            Hoặc xem thử bộ lọc với ảnh mẫu
           </button>
         </div>
       )}
 
-      {/* Primary Live Viewfinder Stage */}
-      <div className="flex-1 relative flex items-center justify-center p-3 sm:p-5 overflow-hidden bg-[#050506]">
-        <div className="relative max-w-full max-h-full flex items-center justify-center rounded-2xl overflow-hidden border border-white/12 bg-black shadow-2xl">
-          <canvas
-            ref={canvasRef}
-            className="block max-w-full max-h-[52vh] lg:max-h-[calc(100vh-270px)] w-auto h-auto object-contain"
-          />
+      {/* Countdown Overlay */}
+      {countdown !== null && (
+        <div className="pointer-events-none absolute inset-0 z-20 bg-black/30 flex items-center justify-center">
+          <span className="text-8xl font-bold font-mono tabular-nums text-white drop-shadow-2xl">
+            {countdown}
+          </span>
+        </div>
+      )}
 
-          {/* Rule of Thirds Grid Overlay */}
-          {showGrid && (
-            <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
-              <div className="border-r border-b border-white/20" />
-              <div className="border-r border-b border-white/20" />
-              <div className="border-b border-white/20" />
-              <div className="border-r border-b border-white/20" />
-              <div className="border-r border-b border-white/20" />
-              <div className="border-b border-white/20" />
-              <div className="border-r border-white/20" />
-              <div className="border-r border-white/20" />
-              <div />
-            </div>
-          )}
+      {/* Shutter Optical Flash */}
+      {flashActive && (
+        <div className="pointer-events-none absolute inset-0 z-30 bg-white/90 transition-opacity duration-150" />
+      )}
 
-          {/* Top-left clean scrim readout: active mode & filter (unboxed text, zero pills) */}
-          <div className="pointer-events-none absolute top-0 left-0 right-0 px-4 py-3 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2 text-xs text-zinc-200 min-w-0">
-              <span className="font-medium truncate">
-                {bypassEffects ? 'Ảnh gốc (Chưa lọc)' : activeColorMode.name}
-              </span>
-              {!bypassEffects && activeVintage.id !== 'none' && (
-                <>
-                  <span aria-hidden="true" className="text-zinc-400">
-                    ·
-                  </span>
-                  <span className="text-amber-300 font-medium truncate">{activeVintage.name}</span>
-                </>
-              )}
-              {sourceMode === 'upload' && uploadedFileName && (
-                <>
-                  <span aria-hidden="true" className="text-zinc-400">
-                    ·
-                  </span>
-                  <span className="text-zinc-400 truncate max-w-[140px]">{uploadedFileName}</span>
-                </>
-              )}
-            </div>
+      {/* TOP FLOATING CAMERA HUD */}
+      <header className="absolute top-0 left-0 right-0 z-20 px-3 sm:px-5 pt-3 pb-8 bg-gradient-to-b from-black/80 via-black/40 to-transparent pointer-events-none">
+        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 pointer-events-auto">
+          {/* Left Quick Controls */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={cycleAspectRatio}
+              className="min-h-[40px] min-w-[46px] px-2.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-xs font-mono tabular-nums text-white transition-colors cursor-pointer disabled:opacity-40"
+              title="Đổi tỷ lệ khung hình"
+            >
+              {aspectRatio}
+            </button>
 
-            {/* Live Recording Timer Indicator (real live state only) */}
+            <button
+              type="button"
+              onClick={() => setShowGrid((g) => !g)}
+              className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
+                showGrid
+                  ? 'bg-amber-400/25 text-amber-300'
+                  : 'bg-black/45 hover:bg-black/65 text-white/90'
+              }`}
+              title="Lưới 3×3"
+              aria-label="Bật tắt lưới bố cục 3×3"
+            >
+              <Grid3X3 className="w-4 h-4" />
+            </button>
+
+            {captureMode === 'photo' ? (
+              <button
+                type="button"
+                onClick={cycleTimer}
+                className={`min-h-[40px] px-2.5 rounded-xl backdrop-blur-md flex items-center gap-1 text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                  timerSec > 0
+                    ? 'bg-amber-400/25 text-amber-300'
+                    : 'bg-black/45 hover:bg-black/65 text-white/90'
+                }`}
+                title="Hẹn giờ chụp"
+              >
+                <Timer className="w-4 h-4" />
+                {timerSec > 0 && <span>{timerSec}s</span>}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isRecording}
+                onClick={() => setMicEnabled((m) => !m)}
+                className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
+                  micEnabled
+                    ? 'bg-amber-400/25 text-amber-300'
+                    : 'bg-black/45 hover:bg-black/65 text-white/70'
+                }`}
+                title={micEnabled ? 'Tắt micro' : 'Bật micro'}
+                aria-label="Bật tắt micro"
+              >
+                {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              </button>
+            )}
+
+            {sourceMode === 'camera' && (
+              <button
+                type="button"
+                onClick={() => setMirror((m) => !m)}
+                className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+                  mirror
+                    ? 'bg-amber-400/25 text-amber-300'
+                    : 'bg-black/45 hover:bg-black/65 text-white/90'
+                }`}
+                title="Lật gương"
+                aria-label="Lật gương"
+              >
+                <FlipHorizontal2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Center Live Status (Recording Timer OR Clean Active Filter Text) */}
+          <div className="flex items-center justify-center min-w-0 px-2">
             {isRecording ? (
-              <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-white shrink-0">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-mono tabular-nums text-white drop-shadow">
                 <span
-                  className={`w-2 h-2 rounded-full bg-rose-500 ${isPaused ? '' : 'animate-pulse'}`}
+                  className={`w-2.5 h-2.5 rounded-full bg-rose-500 ${isPaused ? '' : 'animate-pulse'}`}
                 />
                 <span className="font-sans font-semibold text-rose-400">
                   {isPaused ? 'Tạm dừng' : 'Đang quay'}
@@ -778,212 +795,291 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 <span>{formatDuration(recordSeconds)}</span>
               </div>
             ) : (
-              <div className="text-xs font-mono tabular-nums text-zinc-300 shrink-0">
-                {aspectRatio} · {zoom.toFixed(1)}×
+              <div className="flex items-center gap-1.5 text-xs text-white/90 drop-shadow truncate">
+                <span className="font-semibold truncate">
+                  {bypassEffects ? 'Ảnh gốc' : activeColorMode.name}
+                </span>
+                {!bypassEffects && activeVintage.id !== 'none' && (
+                  <>
+                    <span aria-hidden="true" className="text-white/50">
+                      ·
+                    </span>
+                    <span className="text-amber-300 font-semibold truncate">
+                      {activeVintage.name}
+                    </span>
+                  </>
+                )}
               </div>
             )}
           </div>
 
-          {/* Loading camera veil */}
-          {sourceMode === 'camera' && cameraStatus === 'loading' && (
-            <div className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-2 text-center p-6">
-              <Camera className="w-7 h-7 text-amber-400" />
-              <div className="text-sm font-medium text-zinc-100">Đang khởi động camera...</div>
-              <div className="text-xs text-zinc-400">
-                Vui lòng cho phép trình duyệt truy cập máy ảnh
-              </div>
-            </div>
-          )}
+          {/* Right Quick Actions */}
+          <div className="flex items-center gap-1.5">
+            {sourceMode !== 'camera' && (
+              <button
+                type="button"
+                onClick={() => setSourceMode('camera')}
+                className="min-h-[40px] px-3 rounded-xl bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                Mở Camera
+              </button>
+            )}
 
-          {/* Countdown overlay */}
-          {countdown !== null && (
-            <div className="pointer-events-none absolute inset-0 bg-black/35 flex items-center justify-center">
-              <span className="text-7xl font-bold font-mono tabular-nums text-white drop-shadow-lg">
-                {countdown}
-              </span>
-            </div>
-          )}
+            {sourceMode === 'sample' && (
+              <button
+                type="button"
+                onClick={() => setSampleIndex((i) => (i + 1) % SAMPLE_SCENES.length)}
+                className="min-h-[40px] px-2.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-xs text-white whitespace-nowrap cursor-pointer"
+              >
+                Đổi mẫu
+              </button>
+            )}
 
-          {/* Crisp optical shutter flash */}
-          {flashActive && (
-            <div className="pointer-events-none absolute inset-0 bg-white/85 transition-opacity duration-150" />
-          )}
+            <button
+              type="button"
+              onPointerDown={() => setBypassEffects(true)}
+              onPointerUp={() => setBypassEffects(false)}
+              onPointerLeave={() => setBypassEffects(false)}
+              onPointerCancel={() => setBypassEffects(false)}
+              className={`min-h-[40px] min-w-[40px] sm:px-3 rounded-xl backdrop-blur-md flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                bypassEffects
+                  ? 'bg-white text-zinc-950'
+                  : 'bg-black/45 hover:bg-black/65 text-white/90'
+              }`}
+              title="Nhấn giữ để xem ảnh gốc"
+              aria-label="Nhấn giữ xem ảnh gốc"
+            >
+              <Eye className="w-4 h-4" />
+              <span className="hidden sm:inline">Gốc</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openTrayAt('settings')}
+              className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
+                trayOpen && trayTab === 'settings'
+                  ? 'bg-amber-400 text-zinc-950'
+                  : 'bg-black/45 hover:bg-black/65 text-white/90'
+              }`}
+              title="Cài đặt tự động lưu & âm thanh"
+              aria-label="Cài đặt"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      </div>
+      </header>
 
-      {/* Bottom Camera Shutter & Zoom Ergonomic Deck */}
-      <div className="px-4 sm:px-6 py-4 bg-[#0B0B0D] border-t border-white/10 shrink-0">
-        {/* Zoom & Capture Mode Row */}
-        <div className="flex items-center justify-between gap-4 mb-4 max-w-xl mx-auto">
-          {/* Capture Mode Segmented Switch */}
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#16161A]">
+      {/* BOTTOM ERGONOMIC CAMERA DECK */}
+      <div className="absolute bottom-0 left-0 right-0 z-20 px-3 sm:px-5 pt-10 pb-5 sm:pb-6 bg-gradient-to-t from-black/92 via-black/65 to-transparent pointer-events-none">
+        <div className="max-w-2xl mx-auto space-y-3 pointer-events-auto">
+          {/* Expandable Floating Filter & Color Tray */}
+          {trayOpen && (
+            <FilterControlPanel
+              activeTab={trayTab}
+              onChangeTab={setTrayTab}
+              onClose={() => setTrayOpen(false)}
+              colorModeId={colorModeId}
+              onSelectColorMode={onSelectColorMode}
+              vintageFilterId={vintageFilterId}
+              onSelectVintageFilter={onSelectVintageFilter}
+              adjustments={adjustments}
+              onChangeAdjustments={onChangeAdjustments}
+              savePrefs={savePrefs}
+              onChangeSavePrefs={onChangeSavePrefs}
+              galleryCount={galleryCount}
+              galleryTotalBytes={galleryTotalBytes}
+            />
+          )}
+
+          {/* Quick Zoom + Color/Vintage Pill-free Action Strip */}
+          <div className="flex items-center justify-between gap-2">
+            {/* Optical Zoom Selector */}
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/50 backdrop-blur-md">
+              {ZOOM_LEVELS.map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setZoom(z)}
+                  className={`min-h-[34px] min-w-[36px] px-2 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer ${
+                    zoom === z
+                      ? 'bg-amber-400 text-zinc-950 font-semibold'
+                      : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  {z}×
+                </button>
+              ))}
+            </div>
+
+            {/* 1-Tap Color / Vintage / Tune Triggers */}
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/50 backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => openTrayAt('color')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  trayOpen && trayTab === 'color'
+                    ? 'bg-amber-400 text-zinc-950'
+                    : 'text-white/90 hover:bg-white/10'
+                }`}
+              >
+                Màu sắc
+              </button>
+              <button
+                type="button"
+                onClick={() => openTrayAt('vintage')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  trayOpen && trayTab === 'vintage'
+                    ? 'bg-amber-400 text-zinc-950'
+                    : activeVintage.id !== 'none'
+                      ? 'text-amber-300 hover:bg-white/10'
+                      : 'text-white/90 hover:bg-white/10'
+                }`}
+              >
+                Vintage
+              </button>
+              <button
+                type="button"
+                onClick={() => openTrayAt('tune')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  trayOpen && trayTab === 'tune'
+                    ? 'bg-amber-400 text-zinc-950'
+                    : 'text-white/90 hover:bg-white/10'
+                }`}
+              >
+                Chỉnh
+              </button>
+            </div>
+          </div>
+
+          {/* Photo / Video Mode Selector */}
+          <div className="flex items-center justify-center gap-6">
             <button
               type="button"
               disabled={isRecording}
               onClick={() => setCaptureMode('photo')}
-              className={`min-h-[36px] px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 ${
-                captureMode === 'photo'
-                  ? 'bg-amber-400 text-zinc-950'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              className={`min-h-[34px] px-2 text-xs font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-40 relative ${
+                captureMode === 'photo' ? 'text-amber-400' : 'text-white/65 hover:text-white'
               }`}
             >
-              <Camera className="w-3.5 h-3.5" />
-              <span>Chụp ảnh</span>
+              ẢNH
+              {captureMode === 'photo' && (
+                <span className="absolute left-1 right-1 bottom-0 h-[2px] bg-amber-400 rounded-full" />
+              )}
             </button>
             <button
               type="button"
               disabled={isRecording}
               onClick={() => setCaptureMode('video')}
-              className={`min-h-[36px] px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40 ${
-                captureMode === 'video'
-                  ? 'bg-rose-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              className={`min-h-[34px] px-2 text-xs font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-40 relative ${
+                captureMode === 'video' ? 'text-rose-400' : 'text-white/65 hover:text-white'
               }`}
             >
-              <Video className="w-3.5 h-3.5" />
-              <span>Quay video</span>
-            </button>
-          </div>
-
-          {/* Optical Zoom Steps */}
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#16161A]">
-            {ZOOM_LEVELS.map((z) => (
-              <button
-                key={z}
-                type="button"
-                onClick={() => setZoom(z)}
-                className={`min-h-[36px] min-w-[38px] px-2 rounded-md text-xs font-mono tabular-nums transition-colors cursor-pointer ${
-                  zoom === z
-                    ? 'bg-zinc-100 text-zinc-950 font-semibold'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                {z}×
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Main 3-Column Trigger Deck */}
-        <div className="grid grid-cols-3 items-center max-w-xl mx-auto">
-          {/* Left: Latest Saved Thumbnail Shortcut */}
-          <div className="flex items-center justify-start gap-3">
-            <button
-              type="button"
-              onClick={latestItem ? onOpenLatestLightbox : onOpenGallery}
-              className="group relative w-12 h-12 rounded-xl overflow-hidden bg-[#17171B] border border-white/15 hover:border-amber-400/70 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
-              title={latestItem ? 'Xem tệp vừa lưu' : 'Mở thư viện'}
-              aria-label="Mở ảnh hoặc video vừa lưu"
-            >
-              {latestItem ? (
-                <>
-                  <img
-                    src={latestItem.thumbnailUrl}
-                    alt={latestItem.filename}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                  {latestItem.type === 'video' && (
-                    <span className="absolute inset-0 bg-black/35 flex items-center justify-center">
-                      <Play className="w-4 h-4 text-white fill-white" />
-                    </span>
-                  )}
-                </>
-              ) : (
-                <ImageIcon className="w-5 h-5 text-zinc-500 group-hover:text-zinc-300" />
+              VIDEO
+              {captureMode === 'video' && (
+                <span className="absolute left-1 right-1 bottom-0 h-[2px] bg-rose-500 rounded-full" />
               )}
             </button>
-            <div className="hidden sm:block text-xs leading-snug min-w-0">
-              <div className="text-zinc-300 font-medium truncate">
-                {savePrefs.autoSaveToGallery ? 'Tự động lưu' : 'Lưu thủ công'}
-              </div>
+          </div>
+
+          {/* Iconic 3-Column Native Camera Shutter Bar */}
+          <div className="grid grid-cols-3 items-center pt-1">
+            {/* Left: Gallery Thumbnail Shortcut */}
+            <div className="flex items-center justify-start gap-2.5">
               <button
                 type="button"
                 onClick={onOpenGallery}
-                className="text-zinc-400 hover:text-amber-400 transition-colors cursor-pointer"
+                className="relative w-13 h-13 rounded-2xl overflow-hidden bg-zinc-900/90 border border-white/25 hover:border-amber-400 transition-colors flex items-center justify-center shrink-0 cursor-pointer shadow-lg"
+                title="Mở thư viện ảnh & video"
+                aria-label="Mở thư viện"
               >
-                Mở thư viện
+                {latestItem ? (
+                  <>
+                    <img
+                      src={latestItem.thumbnailUrl}
+                      alt={latestItem.filename}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    {latestItem.type === 'video' && (
+                      <span className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                        <Play className="w-4 h-4 text-white fill-white" />
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-zinc-400" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenGallery}
+                className="hidden sm:flex flex-col items-start text-left cursor-pointer"
+              >
+                <span className="text-xs font-semibold text-white">Thư viện</span>
+                <span className="text-[11px] font-mono tabular-nums text-white/65">
+                  {galleryCount} tệp
+                </span>
+              </button>
+            </div>
+
+            {/* Center: Tactile Shutter / Video Trigger */}
+            <div className="flex items-center justify-center gap-3">
+              {isRecording && (
+                <button
+                  type="button"
+                  onClick={togglePauseRecording}
+                  className="w-11 h-11 rounded-full bg-black/60 hover:bg-black/80 border border-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  aria-label={isPaused ? 'Tiếp tục quay' : 'Tạm dừng quay'}
+                >
+                  {isPaused ? (
+                    <Play className="w-4 h-4 fill-current" />
+                  ) : (
+                    <Pause className="w-4 h-4" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={triggerPrimaryAction}
+                aria-label={
+                  captureMode === 'photo'
+                    ? 'Chụp ảnh ngay'
+                    : isRecording
+                      ? 'Dừng quay video và lưu'
+                      : 'Bắt đầu quay video'
+                }
+                className="w-[76px] h-[76px] rounded-full border-[4px] border-white p-1.5 flex items-center justify-center active:scale-95 transition-transform cursor-pointer shadow-2xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-400"
+              >
+                {captureMode === 'photo' ? (
+                  <span className="w-full h-full rounded-full bg-white hover:bg-zinc-100 block transition-colors" />
+                ) : isRecording ? (
+                  <span className="w-7 h-7 rounded-md bg-rose-500 flex items-center justify-center">
+                    <Square className="w-4 h-4 text-rose-500 fill-rose-500" />
+                  </span>
+                ) : (
+                  <span className="w-full h-full rounded-full bg-rose-600 hover:bg-rose-500 block transition-colors" />
+                )}
+              </button>
+            </div>
+
+            {/* Right: Flip Front / Rear Camera */}
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                disabled={isRecording}
+                onClick={handleFlipCamera}
+                className="w-13 h-13 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                title="Đổi camera trước / sau"
+                aria-label="Đổi camera trước / sau"
+              >
+                <SwitchCamera className="w-5 h-5" />
               </button>
             </div>
           </div>
-
-          {/* Center: Iconic Tactile Shutter / Record Trigger */}
-          <div className="flex items-center justify-center gap-3">
-            {isRecording && (
-              <button
-                type="button"
-                onClick={togglePauseRecording}
-                className="w-11 h-11 rounded-full bg-[#1C1C22] hover:bg-[#27272F] border border-white/15 flex items-center justify-center text-zinc-100 transition-colors cursor-pointer"
-                title={isPaused ? 'Tiếp tục quay' : 'Tạm dừng quay'}
-                aria-label={isPaused ? 'Tiếp tục quay' : 'Tạm dừng quay'}
-              >
-                {isPaused ? <Play className="w-4 h-4 fill-current" /> : <Pause className="w-4 h-4" />}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={triggerPrimaryAction}
-              aria-label={
-                captureMode === 'photo'
-                  ? 'Chụp ảnh'
-                  : isRecording
-                    ? 'Dừng quay video và lưu'
-                    : 'Bắt đầu quay video'
-              }
-              className="w-[70px] h-[70px] rounded-full border-[3px] border-white/90 p-1.5 flex items-center justify-center active:scale-95 transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-400"
-            >
-              {captureMode === 'photo' ? (
-                <span className="w-full h-full rounded-full bg-white hover:bg-amber-50 transition-colors block" />
-              ) : isRecording ? (
-                <span className="w-6 h-6 rounded-md bg-rose-500 flex items-center justify-center transition-all">
-                  <Square className="w-3.5 h-3.5 text-rose-500 fill-rose-500" />
-                </span>
-              ) : (
-                <span className="w-full h-full rounded-full bg-rose-600 hover:bg-rose-500 transition-colors block" />
-              )}
-            </button>
-          </div>
-
-          {/* Right: Flip Camera or Switch Sample Scene */}
-          <div className="flex items-center justify-end">
-            {sourceMode === 'camera' ? (
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => {
-                  const next = facingMode === 'user' ? 'environment' : 'user';
-                  setFacingMode(next);
-                  setMirror(next === 'user');
-                }}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[#17171B] hover:bg-[#222229] border border-white/10 text-zinc-200 flex items-center gap-2 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40"
-                title="Chuyển camera trước / sau"
-              >
-                <SwitchCamera className="w-4 h-4" />
-                <span className="hidden sm:inline">Đổi camera</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={isRecording}
-                onClick={() => {
-                  if (sourceMode === 'sample') {
-                    setSampleIndex((i) => (i + 1) % SAMPLE_SCENES.length);
-                  } else {
-                    fileInputRef.current?.click();
-                  }
-                }}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[#17171B] hover:bg-[#222229] border border-white/10 text-zinc-200 flex items-center gap-2 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer disabled:opacity-40"
-              >
-                <ImageIcon className="w-4 h-4 text-amber-400" />
-                <span className="hidden sm:inline">
-                  {sourceMode === 'sample' ? 'Đổi ảnh mẫu' : 'Chọn ảnh khác'}
-                </span>
-              </button>
-            )}
-          </div>
         </div>
       </div>
-    </section>
+    </div>
   );
 };

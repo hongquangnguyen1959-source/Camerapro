@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, CheckCircle2 } from 'lucide-react';
 import {
   ColorModeId,
   GalleryItemRecord,
@@ -17,11 +17,8 @@ import {
   triggerBlobDownload,
 } from './lib/galleryDb';
 import { CameraStudio } from './components/CameraStudio';
-import { FilterControlPanel } from './components/FilterControlPanel';
 import { GalleryView } from './components/GalleryView';
 import { LightboxModal } from './components/LightboxModal';
-
-type AppTab = 'camera' | 'gallery';
 
 const PREFS_STORAGE_KEY = 'lumina_cam_save_prefs_v1';
 
@@ -37,7 +34,7 @@ function loadInitialSavePrefs(): SavePreferences {
       };
     }
   } catch {
-    // Ignore storage read errors
+    // Ignore storage errors
   }
   return {
     autoSaveToGallery: true,
@@ -64,7 +61,7 @@ function revokeItemUrls(item: GalleryItemView): void {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('camera');
+  const [galleryOpen, setGalleryOpen] = useState<boolean>(false);
   const [colorModeId, setColorModeId] = useState<ColorModeId>('vivid');
   const [vintageFilterId, setVintageFilterId] = useState<VintageFilterId>('none');
   const [adjustments, setAdjustments] = useState<ManualAdjustments>(DEFAULT_ADJUSTMENTS);
@@ -82,23 +79,20 @@ export default function App() {
     itemsRef.current = galleryItems;
   }, [galleryItems]);
 
-  // Persist save preferences to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(savePrefs));
     } catch {
-      // Ignore storage write errors
+      // Ignore storage errors
     }
   }, [savePrefs]);
 
-  // Load saved gallery from IndexedDB on startup
   useEffect(() => {
     let active = true;
     getAllMediaItems()
       .then((records) => {
         if (!active) return;
-        const views = records.map(hydrateRecord);
-        setGalleryItems(views);
+        setGalleryItems(records.map(hydrateRecord));
       })
       .catch(() => {
         if (active) setGalleryItems([]);
@@ -123,7 +117,7 @@ export default function App() {
     setToast({ message, itemId });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 3600);
+    }, 2800);
   }, []);
 
   const handleMediaCaptured = useCallback(
@@ -138,16 +132,16 @@ export default function App() {
 
           if (savePrefs.autoDownloadToDevice) {
             triggerBlobDownload(record.blob, record.filename);
-            showToast(`Đã tự động lưu ${label} vào thư viện và tải về máy`, record.id);
+            showToast(`Đã lưu ${label} vào thư viện và tải về máy`, record.id);
           } else {
-            showToast(`Đã tự động lưu ${label} vào thư viện`, record.id);
+            showToast(`Đã lưu ${label} vào thư viện`, record.id);
           }
         } catch {
-          showToast(`Không thể lưu ${label} vào bộ nhớ trình duyệt`);
+          showToast(`Không thể lưu ${label}`);
         }
       } else {
         triggerBlobDownload(record.blob, record.filename);
-        showToast(`Đã tải ${label} về thiết bị`);
+        showToast(`Đã tải ${label} về máy`);
       }
     },
     [savePrefs.autoDownloadToDevice, savePrefs.autoSaveToGallery, showToast]
@@ -183,125 +177,52 @@ export default function App() {
   );
 
   return (
-    <div className="h-dvh flex flex-col bg-[#070708] text-[#F4F4F5] overflow-hidden">
-      {/* 3-Zone Top Bar Contract */}
-      <header className="h-14 px-4 sm:px-6 border-b border-white/10 bg-[#0B0B0D] flex items-center justify-between gap-8 shrink-0">
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <button
-          type="button"
-          onClick={() => setActiveTab('camera')}
-          className="text-base sm:text-lg font-bold tracking-tight text-zinc-100 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Lumina Cam
-        </button>
+    <div className="h-dvh w-full bg-black text-[#F4F4F5] overflow-hidden relative">
+      {/* Main Full-Screen Camera App (always mounted immediately on open) */}
+      <CameraStudio
+        colorModeId={colorModeId}
+        onSelectColorMode={setColorModeId}
+        vintageFilterId={vintageFilterId}
+        onSelectVintageFilter={setVintageFilterId}
+        adjustments={adjustments}
+        onChangeAdjustments={setAdjustments}
+        savePrefs={savePrefs}
+        onChangeSavePrefs={setSavePrefs}
+        latestItem={galleryItems[0] ?? null}
+        galleryCount={galleryItems.length}
+        galleryTotalBytes={galleryTotalBytes}
+        onMediaCaptured={handleMediaCaptured}
+        onOpenGallery={() => setGalleryOpen(true)}
+      />
 
-        {/* Zone 2: Clean Single-Line Navigation Links */}
-        <nav className="flex items-center gap-6 text-sm font-medium" aria-label="Điều hướng chính">
-          <button
-            type="button"
-            onClick={() => setActiveTab('camera')}
-            className={`min-h-[40px] whitespace-nowrap shrink-0 transition-colors cursor-pointer relative flex items-center ${
-              activeTab === 'camera'
-                ? 'text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <span>Máy ảnh</span>
-            {activeTab === 'camera' && (
-              <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-amber-400 rounded-full" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('gallery')}
-            className={`min-h-[40px] whitespace-nowrap shrink-0 transition-colors cursor-pointer relative flex items-center gap-1.5 ${
-              activeTab === 'gallery'
-                ? 'text-zinc-100'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            <span>Thư viện</span>
-            {galleryItems.length > 0 && (
-              <span className="font-mono tabular-nums text-xs text-zinc-400">
-                ({galleryItems.length})
-              </span>
-            )}
-            {activeTab === 'gallery' && (
-              <span className="absolute left-0 right-0 bottom-0 h-[2px] bg-amber-400 rounded-full" />
-            )}
-          </button>
-        </nav>
-
-        {/* Zone 3: Single Primary Action */}
-        <div className="flex items-center shrink-0">
-          {activeTab === 'camera' ? (
+      {/* Full-Screen Gallery Drawer Overlay */}
+      {galleryOpen && (
+        <div className="fixed inset-0 z-40 flex flex-col bg-[#070708]">
+          <div className="h-14 px-4 sm:px-6 border-b border-white/10 bg-[#0B0B0D] flex items-center justify-between gap-4 shrink-0">
             <button
               type="button"
-              onClick={() =>
-                setSavePrefs((p) => ({ ...p, autoSaveToGallery: !p.autoSaveToGallery }))
-              }
-              className={`min-h-[38px] px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                savePrefs.autoSaveToGallery
-                  ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300'
-                  : 'bg-white/10 text-zinc-200 hover:bg-white/16'
-              }`}
+              onClick={() => setGalleryOpen(false)}
+              className="min-h-[40px] px-2 -ml-2 rounded-lg text-sm font-semibold text-zinc-100 hover:text-amber-400 flex items-center gap-2 transition-colors cursor-pointer"
             >
-              {savePrefs.autoSaveToGallery ? 'Tự động lưu: Bật' : 'Tự động lưu: Tắt'}
+              <ArrowLeft className="w-4 h-4" />
+              <span>Quay lại Camera</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveTab('camera')}
-              className="min-h-[38px] px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            >
-              Quay lại máy ảnh
-            </button>
-          )}
-        </div>
-      </header>
+            <span className="text-sm font-semibold text-zinc-300">Thư viện</span>
+            <span className="text-xs font-mono tabular-nums text-zinc-400">
+              {galleryItems.length} tệp
+            </span>
+          </div>
 
-      {/* Active Workspace */}
-      {activeTab === 'camera' ? (
-        <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-y-auto lg:overflow-hidden">
-          <CameraStudio
-            colorModeId={colorModeId}
-            vintageFilterId={vintageFilterId}
-            adjustments={adjustments}
-            savePrefs={savePrefs}
-            latestItem={galleryItems[0] ?? null}
-            onMediaCaptured={handleMediaCaptured}
-            onOpenGallery={() => setActiveTab('gallery')}
-            onOpenLatestLightbox={() => {
-              if (galleryItems[0]) {
-                setLightboxId(galleryItems[0].id);
-              }
-            }}
-          />
-
-          <FilterControlPanel
-            colorModeId={colorModeId}
-            onSelectColorMode={setColorModeId}
-            vintageFilterId={vintageFilterId}
-            onSelectVintageFilter={setVintageFilterId}
-            adjustments={adjustments}
-            onChangeAdjustments={setAdjustments}
-            savePrefs={savePrefs}
-            onChangeSavePrefs={setSavePrefs}
-            galleryCount={galleryItems.length}
-            galleryTotalBytes={galleryTotalBytes}
+          <GalleryView
+            items={galleryItems}
+            isLoading={galleryLoading}
+            onOpenCamera={() => setGalleryOpen(false)}
+            onSelectItem={(item) => setLightboxId(item.id)}
+            onDownloadItem={handleDownloadItem}
+            onDeleteItem={handleDeleteItem}
+            onDeleteMultiple={handleDeleteMultiple}
           />
         </div>
-      ) : (
-        <GalleryView
-          items={galleryItems}
-          isLoading={galleryLoading}
-          onOpenCamera={() => setActiveTab('camera')}
-          onSelectItem={(item) => setLightboxId(item.id)}
-          onDownloadItem={handleDownloadItem}
-          onDeleteItem={handleDeleteItem}
-          onDeleteMultiple={handleDeleteMultiple}
-        />
       )}
 
       {/* Fullscreen Lightbox Viewer */}
@@ -314,11 +235,11 @@ export default function App() {
         onDelete={handleDeleteItem}
       />
 
-      {/* Non-blocking Auto-Save Confirmation Toast */}
-      {toast && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-xl bg-[#18181D] border border-white/15 shadow-2xl flex items-center gap-3 max-w-[92vw]">
+      {/* Brief Non-blocking Auto-Save Confirmation */}
+      {toast && !galleryOpen && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-xl bg-black/80 backdrop-blur-md border border-white/15 shadow-2xl flex items-center gap-2.5 max-w-[90vw]">
           <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="text-xs sm:text-sm text-zinc-100 truncate">{toast.message}</span>
+          <span className="text-xs text-zinc-100 whitespace-nowrap truncate">{toast.message}</span>
           {toast.itemId && (
             <button
               type="button"
@@ -328,7 +249,7 @@ export default function App() {
               }}
               className="text-xs font-semibold text-amber-400 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Xem ngay
+              Xem
             </button>
           )}
         </div>
