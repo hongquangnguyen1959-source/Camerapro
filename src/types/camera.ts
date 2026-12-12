@@ -2,70 +2,52 @@ export type CaptureMode = 'photo' | 'video';
 
 export type AspectRatioId = 'native' | '16:9' | '4:3' | '1:1' | '3:4';
 
+export type FrameGuideMode = 'off' | 'thirds' | 'cinema';
+
+export type CameraFps = 24 | 30 | 60;
+
 export type TimerOption = 0 | 3 | 10;
 
 export type SourceMode = 'camera' | 'sample' | 'upload';
 
-export type ColorModeId =
-  | 'natural'
-  | 'vivid'
-  | 'vivid-hdr'
-  | 'cinematic'
-  | 'golden-vivid';
+export type LutCategory = 'all' | 'special' | 'film' | 'cinematic' | 'nature';
 
-export type VintageFilterId =
-  | 'none'
-  | 'kodak-gold'
-  | 'fuji-superia'
-  | 'polaroid-600'
-  | 'cinestill-800t'
-  | 'retro-70s'
-  | 'ilford-hp5'
-  | 'lomo-lca';
-
-export interface ColorModePreset {
-  id: ColorModeId;
+export interface LutPreset {
+  id: string;
+  code: string; // e.g. "01", "02" like Blackmagic LUT lists
   name: string;
+  category: Exclude<LutCategory, 'all'>;
   subtitle: string;
   swatch: [string, string, string];
   saturation: number; // multiplier around 1.0
   contrast: number; // multiplier around 1.0
   brightness: number; // multiplier around 1.0
-  warmth: number; // -50 to +50
-  highlightTint?: string; // CSS rgba
-  shadowTint?: string; // CSS rgba
-}
-
-export interface VintageFilterPreset {
-  id: VintageFilterId;
-  name: string;
-  filmCode: string;
-  description: string;
-  swatch: [string, string, string];
-  saturation: number; // multiplier
-  contrast: number; // multiplier
-  brightness: number; // multiplier
   sepia: number; // 0 to 1
   grayscale: number; // 0 to 1
   hueRotate: number; // degrees
-  fade: number; // 0 to 0.35 (lifted blacks)
-  tintColor: string; // rgba color wash
-  tintBlend: GlobalCompositeOperation;
-  grain: number; // 0 to 100 default contribution
-  vignette: number; // 0 to 100 default contribution
-  lightLeak: number; // 0 to 100 default contribution
+  fade: number; // 0 to 0.35 (lifted matte blacks)
+  shadowTint?: string; // CSS rgba
+  shadowBlend?: GlobalCompositeOperation;
+  highlightTint?: string; // CSS rgba
+  highlightBlend?: GlobalCompositeOperation;
+  tintColor?: string; // CSS rgba overall wash
+  tintBlend?: GlobalCompositeOperation;
+  grain: number; // 0 to 100
+  vignette: number; // 0 to 100
+  lightLeak: number; // 0 to 100
   lightLeakColor?: [string, string];
 }
 
 export interface ManualAdjustments {
+  iso: number; // 50 to 1600 (400 = neutral exposure)
+  wbKelvin: number; // 2800K to 8500K (5600K = neutral daylight)
+  tint: number; // -50 (green) to +50 (magenta)
   saturation: number; // 0 to 200 (100 = neutral)
   contrast: number; // 50 to 160 (100 = neutral)
-  brightness: number; // 60 to 150 (100 = neutral)
-  warmth: number; // -50 to 50 (0 = neutral)
   grain: number; // 0 to 100 (added grain)
   vignette: number; // 0 to 100 (added vignette)
   lightLeak: number; // 0 to 100 (added light leak)
-  filterIntensity: number; // 0 to 100 (vintage strength)
+  lutIntensity: number; // 0 to 100
   dateStamp: boolean;
 }
 
@@ -102,4 +84,11 @@ export interface SampleScene {
   name: string;
   location: string;
   src: string;
+}
+
+export interface HistogramData {
+  r: Uint16Array;
+  g: Uint16Array;
+  b: Uint16Array;
+  maxVal: number;
 }

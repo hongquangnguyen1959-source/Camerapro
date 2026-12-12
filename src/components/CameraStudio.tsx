@@ -6,7 +6,6 @@ import {
   FlipHorizontal2,
   Mic,
   MicOff,
-  Eye,
   Pause,
   Play,
   Image as ImageIcon,
@@ -16,38 +15,44 @@ import {
   RefreshCw,
   Upload,
   ShieldCheck,
+  ChevronLeft,
+  ChevronRight,
+  BarChart3,
+  Layers,
 } from 'lucide-react';
 import {
   AspectRatioId,
+  CameraFps,
   CaptureMode,
-  ColorModeId,
+  FrameGuideMode,
   GalleryItemRecord,
   GalleryItemView,
+  HistogramData,
   ManualAdjustments,
   SavePreferences,
   SourceMode,
   TimerOption,
-  VintageFilterId,
 } from '../types/camera';
 import {
   ASPECT_RATIOS,
+  LUT_PRESETS,
   SAMPLE_SCENES,
   getCanvasDimensions,
-  getColorModeById,
-  getVintageFilterById,
+  getLutById,
   renderProcessedFrame,
+  sampleCanvasHistogram,
 } from '../lib/filters';
-import { formatDuration } from '../lib/galleryDb';
 import { playCountdownBeep, playRecordTone, playShutterSound } from '../lib/sound';
 import { useGyroStabilizer } from '../hooks/useGyroStabilizer';
 import { FilterControlPanel, FilterTrayTab } from './FilterControlPanel';
+import { LiveHistogram } from './LiveHistogram';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface CameraStudioProps {
-  colorModeId: ColorModeId;
-  onSelectColorMode: (id: ColorModeId) => void;
-  vintageFilterId: VintageFilterId;
-  onSelectVintageFilter: (id: VintageFilterId) => void;
+  lutId: string;
+  lutEnabled: boolean;
+  onSelectLut: (id: string) => void;
+  onToggleLutEnabled: (enabled: boolean) => void;
   adjustments: ManualAdjustments;
   onChangeAdjustments: (next: ManualAdjustments) => void;
   savePrefs: SavePreferences;
@@ -76,7 +81,23 @@ interface ImageCaptureInstance {
 
 type ImageCaptureConstructor = new (track: MediaStreamTrack) => ImageCaptureInstance;
 
-const ZOOM_LEVELS = [1, 1.5, 2, 3];
+const LENS_STEPS: { zoom: number; focal: string }[] = [
+  { zoom: 1, focal: '24mm' },
+  { zoom: 1.5, focal: '36mm' },
+  { zoom: 2, focal: '48mm' },
+  { zoom: 3, focal: '72mm' },
+];
+
+const FPS_STEPS: CameraFps[] = [24, 30, 60];
+
+function formatTimecode(elapsedMs: number, fps: number): string {
+  const totalSec = Math.floor(elapsedMs / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const frames = Math.floor(((elapsedMs % 1000) / 1000) * fps);
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+}
 
 function formatCameraErrorMessage(err: unknown): string {
   const name = err instanceof Error ? err.name : '';
@@ -96,10 +117,10 @@ function formatCameraErrorMessage(err: unknown): string {
 }
 
 export const CameraStudio: React.FC<CameraStudioProps> = ({
-  colorModeId,
-  onSelectColorMode,
-  vintageFilterId,
-  onSelectVintageFilter,
+  lutId,
+  lutEnabled,
+  onSelectLut,
+  onToggleLutEnabled,
   adjustments,
   onChangeAdjustments,
   savePrefs,
@@ -110,11 +131,10 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   onMediaCaptured,
   onOpenGallery,
 }) => {
-  const [captureMode, setCaptureMode] = useState<CaptureMode>('photo');
+  const [captureMode, setCaptureMode] = useState<CaptureMode>('video');
   const [sourceMode, setSourceMode] = useState<SourceMode>('camera');
   const [sampleIndex, setSampleIndex] = useState<number>(0);
 
-  // Default to rear main camera on phones, front camera on laptops/desktops
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>(() => {
     if (typeof window !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
       return 'environment';
@@ -122,12 +142,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     return 'user';
   });
 
-  // Default to 'native' to match phone camera sensor without wasteful cropping
   const [aspectRatio, setAspectRatio] = useState<AspectRatioId>('native');
+  const [fps, setFps] = useState<CameraFps>(30);
   const [zoom, setZoom] = useState<number>(1);
   const [usingHardwareZoom, setUsingHardwareZoom] = useState<boolean>(false);
   const [stabilizeEnabled, setStabilizeEnabled] = useState<boolean>(true);
-  const [showGrid, setShowGrid] = useState<boolean>(false);
+  const [frameGuide, setFrameGuide] = useState<FrameGuideMode>('thirds');
+  const [showHistogram, setShowHistogram] = useState<boolean>(true);
   const [mirror, setMirror] = useState<boolean>(() => {
     if (typeof window !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
       return false;
@@ -136,10 +157,10 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   });
   const [timerSec, setTimerSec] = useState<TimerOption>(0);
   const [micEnabled, setMicEnabled] = useState<boolean>(true);
-  const [bypassEffects, setBypassEffects] = useState<boolean>(false);
+  const [bypassHold, setBypassHold] = useState<boolean>(false);
 
   const [trayOpen, setTrayOpen] = useState<boolean>(false);
-  const [trayTab, setTrayTab] = useState<FilterTrayTab>('vintage');
+  const [trayTab, setTrayTab] = useState<FilterTrayTab>('lut');
 
   const [cameraStatus, setCameraStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -147,12 +168,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     null
   );
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
+  const [histogramData, setHistogramData] = useState<HistogramData | null>(null);
 
   const [countdown, setCountdown] = useState<number | null>(null);
   const [flashActive, setFlashActive] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
-  const [recordSeconds, setRecordSeconds] = useState<number>(0);
+  const [recordElapsedMs, setRecordElapsedMs] = useState<number>(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -166,58 +188,63 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordStartThumbRef = useRef<Blob | null>(null);
   const recordDurationRef = useRef<number>(0);
+  const recordAccumMsRef = useRef<number>(0);
+  const recordTickStartRef = useRef<number>(0);
   const countdownTimerRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
+  const lastHistTimeRef = useRef<number>(0);
 
-  // Real-time phone IMU gyroscope stabilization (active during video mode)
   const { requestGyroPermission, sampleOffset } = useGyroStabilizer(
     captureMode === 'video' && stabilizeEnabled && sourceMode === 'camera',
     facingMode === 'user'
   );
 
   const renderConfigRef = useRef({
-    colorModeId,
-    vintageFilterId,
+    lutId,
+    lutEnabled,
     adjustments,
     aspectRatio,
     mirror,
     zoom,
     usingHardwareZoom,
-    bypassEffects,
+    bypassHold,
     sourceMode,
     captureMode,
     stabilizeEnabled,
     isRecording,
+    showHistogram,
   });
 
   useEffect(() => {
     renderConfigRef.current = {
-      colorModeId,
-      vintageFilterId,
+      lutId,
+      lutEnabled,
       adjustments,
       aspectRatio,
       mirror,
       zoom,
       usingHardwareZoom,
-      bypassEffects,
+      bypassHold,
       sourceMode,
       captureMode,
       stabilizeEnabled,
       isRecording,
+      showHistogram,
     };
   }, [
-    colorModeId,
-    vintageFilterId,
+    lutId,
+    lutEnabled,
     adjustments,
     aspectRatio,
     mirror,
     zoom,
     usingHardwareZoom,
-    bypassEffects,
+    bypassHold,
     sourceMode,
     captureMode,
     stabilizeEnabled,
     isRecording,
+    showHistogram,
   ]);
 
   useEffect(() => {
@@ -229,7 +256,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sampleIndex]);
 
-  // Apply native hardware/optical zoom on the phone camera track whenever supported
+  // Apply native optical/hardware zoom when supported by the phone camera sensor
   useEffect(() => {
     if (sourceMode !== 'camera' || !streamRef.current) {
       setUsingHardwareZoom(false);
@@ -260,11 +287,10 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   }, [zoom, sourceMode, cameraStatus]);
 
-  // Resilient multi-stage camera opener designed for Android Camera2 HAL + iOS Safari
+  // Resilient 4-stage camera opener for Android Camera2 + iOS Safari
   const startCamera = useCallback(async () => {
     const reqId = ++startRequestIdRef.current;
 
-    // Release existing tracks first and give Android Camera2 HAL a brief moment to unlock hardware
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -282,11 +308,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     setCameraError(null);
     setActiveResolution(null);
 
-    // Progressive fallback chain so Samsung/Pixel/Xiaomi/iPhone ALWAYS connect reliably:
-    // 1) Full HD 1080p + requested facingMode (activates phone hardware OIS/EIS smoothly)
-    // 2) Full HD 1080p video-only (in case mic permission was denied)
-    // 3) Basic facingMode video-only (if device rejects 1080p constraints)
-    // 4) Universal bare `{ video: true }` fallback
     const attempts: MediaStreamConstraints[] = [
       {
         video: {
@@ -324,7 +345,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         break;
       } catch (err) {
         lastError = err;
-        // If user explicitly denied camera permission, stop immediately without spamming prompts
         if (
           err instanceof Error &&
           (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') &&
@@ -346,7 +366,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       return;
     }
 
-    // Safely enable continuous autofocus / exposure / white balance without ever risking track failure
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
       try {
@@ -402,7 +421,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sourceMode, startCamera]);
 
-  // Automatically reconnect camera when returning to the installed PWA from background/lock screen
+  // Auto-reconnect camera when returning to installed PWA from background
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && sourceMode === 'camera') {
@@ -432,8 +451,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, []);
 
-  // Frame-synced real-time rendering loop: uses requestVideoFrameCallback on live phone camera
-  // so every frame is drawn exactly 1:1 with the sensor (eliminating stutter & duplicate-frame judder)
+  // Frame-synced real-time LUT & RGB Histogram rendering loop
   useEffect(() => {
     let cancelled = false;
     let rafId = 0;
@@ -446,8 +464,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       if (!ctx) return;
 
       const cfg = renderConfigRef.current;
-      const colorMode = getColorModeById(cfg.colorModeId);
-      const vintageFilter = getVintageFilterById(cfg.vintageFilterId);
+      const activeLut = getLutById(cfg.lutId);
 
       let source: HTMLVideoElement | HTMLImageElement | null = null;
       let sw = 0;
@@ -495,14 +512,21 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           canvasHeight: canvas.height,
           mirror: cfg.sourceMode === 'camera' ? cfg.mirror : false,
           zoom: effectiveDigitalZoom,
-          colorMode,
-          vintageFilter,
+          lut: activeLut,
+          lutEnabled: cfg.lutEnabled,
           adjustments: cfg.adjustments,
-          bypassEffects: cfg.bypassEffects,
+          bypassEffects: cfg.bypassHold,
           timestampMs: now,
           animateMotion,
           stabilizeOffset: gyro ? { x: gyro.x, y: gyro.y, overscan: 1.08 } : undefined,
         });
+
+        // Update live RGB histogram ~6 times/sec (zero GPU overhead)
+        if (cfg.showHistogram && now - lastHistTimeRef.current > 160) {
+          lastHistTimeRef.current = now;
+          const sampled = sampleCanvasHistogram(canvas);
+          if (sampled) setHistogramData(sampled);
+        }
       } else {
         ctx.fillStyle = '#050506';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -541,16 +565,19 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sourceMode, cameraStatus, sampleOffset]);
 
+  // Smooth Blackmagic HH:MM:SS:FF live timecode ticker while recording
   useEffect(() => {
     if (!isRecording || isPaused) return;
+    recordTickStartRef.current = performance.now();
     const interval = window.setInterval(() => {
-      setRecordSeconds((prev) => {
-        const next = prev + 1;
-        recordDurationRef.current = next;
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
+      const elapsed = recordAccumMsRef.current + (performance.now() - recordTickStartRef.current);
+      setRecordElapsedMs(elapsed);
+      recordDurationRef.current = Math.max(1, Math.round(elapsed / 1000));
+    }, 50);
+    return () => {
+      recordAccumMsRef.current += performance.now() - recordTickStartRef.current;
+      window.clearInterval(interval);
+    };
   }, [isRecording, isPaused]);
 
   const handleViewfinderTap = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -592,7 +619,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   };
 
-  // Full native sensor photo capture (uses phone hardware ImageCapture.takePhoto() for crisp full-MP stills!)
+  // Full native sensor photo capture
   const executePhotoCapture = useCallback(async () => {
     const liveCanvas = canvasRef.current;
     if (!liveCanvas) return;
@@ -606,8 +633,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     window.setTimeout(() => setFlashActive(false), 150);
 
     const cfg = renderConfigRef.current;
-    const colorMode = getColorModeById(cfg.colorModeId);
-    const vintageFilter = getVintageFilterById(cfg.vintageFilterId);
+    const activeLut = getLutById(cfg.lutId);
     const now = Date.now();
     const effectiveDigitalZoom = cfg.sourceMode === 'camera' && cfg.usingHardwareZoom ? 1 : cfg.zoom;
 
@@ -653,8 +679,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 canvasHeight: dims.height,
                 mirror: cfg.mirror,
                 zoom: effectiveDigitalZoom,
-                colorMode,
-                vintageFilter,
+                lut: activeLut,
+                lutEnabled: cfg.lutEnabled,
                 adjustments: cfg.adjustments,
                 bypassEffects: false,
                 timestampMs: now,
@@ -706,8 +732,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             canvasHeight: dims.height,
             mirror: sourceMode === 'camera' ? cfg.mirror : false,
             zoom: effectiveDigitalZoom,
-            colorMode,
-            vintageFilter,
+            lut: activeLut,
+            lutEnabled: cfg.lutEnabled,
             adjustments: cfg.adjustments,
             bypassEffects: false,
             timestampMs: now,
@@ -742,8 +768,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       width: captureW,
       height: captureH,
       size: captureBlob.size,
-      colorModeName: colorMode.name,
-      vintageFilterName: vintageFilter.name,
+      colorModeName: cfg.lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'Nguyên bản (LUT OFF)',
+      vintageFilterName: 'Không bộ lọc',
       aspectRatio,
       createdAt: now,
     };
@@ -751,7 +777,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     await onMediaCaptured(record);
   }, [aspectRatio, cameraStatus, onMediaCaptured, savePrefs.shutterSound, sourceMode]);
 
-  // Stabilized, hardware-accelerated mobile video recording
   const startVideoRecording = useCallback(async () => {
     const canvas = canvasRef.current;
     if (!canvas || typeof MediaRecorder === 'undefined') return;
@@ -765,7 +790,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85)
     );
 
-    const canvasStream = canvas.captureStream(30);
+    const canvasStream = canvas.captureStream(fps);
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
     if (sourceMode === 'camera' && micEnabled && streamRef.current) {
@@ -787,7 +812,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       'video/webm',
     ];
     const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
-
     const bitrate = 7_500_000;
 
     try {
@@ -797,7 +821,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
       recordedChunksRef.current = [];
       recordDurationRef.current = 0;
-      setRecordSeconds(0);
+      recordAccumMsRef.current = 0;
+      setRecordElapsedMs(0);
       setIsPaused(false);
 
       recorder.ondataavailable = (ev) => {
@@ -814,8 +839,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         const now = Date.now();
         const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
         const stamp = new Date(now).toISOString().replace(/[:.]/g, '-').slice(0, 19);
-        const colorMode = getColorModeById(renderConfigRef.current.colorModeId);
-        const vintageFilter = getVintageFilterById(renderConfigRef.current.vintageFilterId);
+        const activeLut = getLutById(renderConfigRef.current.lutId);
 
         const record: GalleryItemRecord = {
           id: `video_${now}_${Math.random().toString(36).slice(2, 7)}`,
@@ -828,8 +852,10 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           height: canvas.height,
           size: videoBlob.size,
           durationSec: Math.max(1, recordDurationRef.current),
-          colorModeName: colorMode.name,
-          vintageFilterName: vintageFilter.name,
+          colorModeName: renderConfigRef.current.lutEnabled
+            ? `${activeLut.code} · ${activeLut.name}`
+            : 'Nguyên bản (LUT OFF)',
+          vintageFilterName: 'Không bộ lọc',
           aspectRatio: renderConfigRef.current.aspectRatio,
           createdAt: now,
         };
@@ -848,6 +874,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   }, [
     cameraStatus,
+    fps,
     micEnabled,
     onMediaCaptured,
     requestGyroPermission,
@@ -864,6 +891,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     mediaRecorderRef.current = null;
     setIsRecording(false);
     setIsPaused(false);
+    setRecordElapsedMs(0);
+    recordAccumMsRef.current = 0;
     if (savePrefs.shutterSound) {
       playRecordTone(false);
     }
@@ -951,7 +980,9 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         e.preventDefault();
         triggerPrimaryAction();
       } else if (e.key.toLowerCase() === 'g') {
-        setShowGrid((prev) => !prev);
+        setFrameGuide((prev) =>
+          prev === 'off' ? 'thirds' : prev === 'thirds' ? 'cinema' : 'off'
+        );
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -960,12 +991,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
   useEffect(() => {
     return () => {
-      if (countdownTimerRef.current) {
-        window.clearInterval(countdownTimerRef.current);
-      }
-      if (focusTimerRef.current) {
-        window.clearTimeout(focusTimerRef.current);
-      }
+      if (countdownTimerRef.current) window.clearInterval(countdownTimerRef.current);
+      if (focusTimerRef.current) window.clearTimeout(focusTimerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
       }
@@ -985,6 +1012,21 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     e.target.value = '';
   };
 
+  const cycleLens = () => {
+    const idx = LENS_STEPS.findIndex((l) => l.zoom === zoom);
+    setZoom(LENS_STEPS[(idx + 1) % LENS_STEPS.length].zoom);
+  };
+
+  const cycleFps = () => {
+    if (isRecording) return;
+    const idx = FPS_STEPS.indexOf(fps);
+    setFps(FPS_STEPS[(idx + 1) % FPS_STEPS.length]);
+  };
+
+  const cycleFrameGuide = () => {
+    setFrameGuide((prev) => (prev === 'off' ? 'thirds' : prev === 'thirds' ? 'cinema' : 'off'));
+  };
+
   const cycleTimer = () => {
     const order: TimerOption[] = [0, 3, 10];
     setTimerSec(order[(order.indexOf(timerSec) + 1) % order.length]);
@@ -993,6 +1035,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const cycleAspectRatio = () => {
     const idx = ASPECT_RATIOS.findIndex((r) => r.id === aspectRatio);
     setAspectRatio(ASPECT_RATIOS[(idx + 1) % ASPECT_RATIOS.length].id);
+  };
+
+  const stepLut = (delta: number) => {
+    const idx = LUT_PRESETS.findIndex((l) => l.id === lutId);
+    const nextIdx = (idx + delta + LUT_PRESETS.length) % LUT_PRESETS.length;
+    onSelectLut(LUT_PRESETS[nextIdx].id);
+    if (!lutEnabled) onToggleLutEnabled(true);
   };
 
   const handleFlipCamera = () => {
@@ -1017,9 +1066,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const handleToggleStabilize = () => {
     const next = !stabilizeEnabled;
     setStabilizeEnabled(next);
-    if (next) {
-      requestGyroPermission();
-    }
+    if (next) requestGyroPermission();
   };
 
   const openTrayAt = (tab: FilterTrayTab) => {
@@ -1031,14 +1078,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
   };
 
-  const activeColorMode = getColorModeById(colorModeId);
-  const activeVintage = getVintageFilterById(vintageFilterId);
-  const currentRatioLabel =
-    ASPECT_RATIOS.find((r) => r.id === aspectRatio)?.label ?? aspectRatio;
+  const activeLut = getLutById(lutId);
+  const currentLens = LENS_STEPS.find((l) => l.zoom === zoom) ?? LENS_STEPS[0];
+  const currentRatioLabel = ASPECT_RATIOS.find((r) => r.id === aspectRatio)?.label ?? aspectRatio;
+  const shutterSpeedText = `1/${fps * 2}`;
 
   return (
     <div className="fixed inset-0 w-full h-full bg-black overflow-hidden select-none">
-      {/* Hidden native camera video stream & optional file picker */}
+      {/* Hidden video element & file uploader */}
       <video ref={videoRef} playsInline muted className="hidden" />
       <input
         ref={fileInputRef}
@@ -1048,7 +1095,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         className="hidden"
       />
 
-      {/* Full-Screen Live Camera Viewfinder */}
+      {/* FULL-SCREEN LIVE VIEWFINDER */}
       <div className="absolute inset-0 flex items-center justify-center bg-black">
         <canvas
           ref={canvasRef}
@@ -1056,37 +1103,44 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           className={`w-full h-full ${aspectRatio === 'native' ? 'object-cover' : 'object-contain'}`}
         />
 
-        {/* Tap-to-focus optical reticle */}
+        {/* Tap-to-focus Blackmagic reticle */}
         {focusPoint && (
           <div
-            className="pointer-events-none absolute w-16 h-16 -ml-8 -mt-8 border-2 border-amber-400 rounded-lg transition-transform duration-200"
+            className="pointer-events-none absolute w-16 h-16 -ml-8 -mt-8 border-2 border-blue-400 rounded-md transition-transform duration-200"
             style={{ left: focusPoint.x, top: focusPoint.y }}
           />
         )}
 
-        {/* Rule of Thirds Optical Grid */}
-        {showGrid && (
+        {/* Optical Frame Guides: 3x3 Rule of Thirds OR 2.39:1 Cinema Scope */}
+        {frameGuide === 'thirds' && (
           <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
-            <div className="border-r border-b border-white/25" />
-            <div className="border-r border-b border-white/25" />
-            <div className="border-b border-white/25" />
-            <div className="border-r border-b border-white/25" />
-            <div className="border-r border-b border-white/25" />
-            <div className="border-b border-white/25" />
-            <div className="border-r border-white/25" />
-            <div className="border-r border-white/25" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-b border-white/20" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-r border-b border-white/20" />
+            <div className="border-b border-white/20" />
+            <div className="border-r border-white/20" />
+            <div className="border-r border-white/20" />
             <div />
+          </div>
+        )}
+
+        {frameGuide === 'cinema' && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">
+            <div className="h-[13%] bg-black/55 border-b border-white/35" />
+            <div className="h-[13%] bg-black/55 border-t border-white/35" />
           </div>
         )}
       </div>
 
-      {/* Camera Loading / Permission Prompt Overlay */}
+      {/* Camera Loading / Permission Prompt */}
       {sourceMode === 'camera' && cameraStatus === 'loading' && (
         <div className="absolute inset-0 z-10 bg-black/85 flex flex-col items-center justify-center gap-3 p-6 text-center">
-          <Camera className="w-9 h-9 text-amber-400" />
-          <div className="text-base font-semibold text-zinc-100">Đang mở camera...</div>
+          <Camera className="w-9 h-9 text-blue-400" />
+          <div className="text-base font-semibold text-zinc-100">Đang khởi động camera...</div>
           <p className="text-xs text-zinc-400 max-w-xs">
-            Tự động kết nối cảm biến & chống rung camera điện thoại
+            Tự động kết nối cảm biến & hệ màu LUT Blackmagic
           </p>
         </div>
       )}
@@ -1094,7 +1148,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       {sourceMode === 'camera' && cameraStatus === 'unavailable' && (
         <div className="absolute inset-0 z-10 bg-[#070708]/95 flex flex-col items-center justify-center gap-4 p-6 text-center">
           <div className="w-14 h-14 rounded-2xl bg-[#141418] border border-white/10 flex items-center justify-center">
-            <Camera className="w-7 h-7 text-amber-400" />
+            <Camera className="w-7 h-7 text-blue-400" />
           </div>
           <div className="space-y-1.5 max-w-sm">
             <h1 className="text-lg font-semibold text-zinc-100">Chưa kết nối được Camera</h1>
@@ -1104,7 +1158,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             <button
               type="button"
               onClick={startCamera}
-              className="min-h-[44px] px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+              className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Mở lại Camera</span>
@@ -1123,7 +1177,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             onClick={() => setSourceMode('sample')}
             className="text-xs text-zinc-400 hover:text-zinc-200 underline underline-offset-4 cursor-pointer"
           >
-            Hoặc xem thử bộ lọc với ảnh mẫu
+            Hoặc xem thử 30 màu LUT với ảnh mẫu
           </button>
         </div>
       )}
@@ -1142,148 +1196,236 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         <div className="pointer-events-none absolute inset-0 z-30 bg-white/90 transition-opacity duration-150" />
       )}
 
-      {/* TOP FLOATING CAMERA HUD (safe-area aware for notch & Android status bar) */}
-      <header className="absolute top-0 left-0 right-0 z-20 px-3 sm:px-5 pt-[max(env(safe-area-inset-top,12px),12px)] pb-8 bg-gradient-to-b from-black/80 via-black/40 to-transparent pointer-events-none">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-2 pointer-events-auto">
-          {/* Left Quick Controls */}
-          <div className="flex items-center gap-1.5">
+      {/* =====================================================================
+          BLACKMAGIC CINEMA TOP TELEMETRY BAR
+         ===================================================================== */}
+      <header className="absolute top-0 left-0 right-0 z-20 bg-[#09090C]/88 backdrop-blur-md border-b border-white/10 pt-[max(env(safe-area-inset-top,0px),0px)]">
+        {/* Row 1: Authentic Blackmagic Telemetry Readouts (LENS / FPS / SHUTTER / TIMECODE / ISO / WB / LUT) */}
+        <div className="max-w-5xl mx-auto px-2 sm:px-4 h-13 flex items-center justify-between gap-1 sm:gap-3">
+          {/* Left Cinema Parameters */}
+          <div className="flex items-center gap-1 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={cycleLens}
+              className="min-h-[40px] px-1.5 sm:px-2 rounded-lg hover:bg-white/10 flex flex-col items-center justify-center leading-none cursor-pointer transition-colors"
+              title="Đổi tiêu cự ống kính (Zoom)"
+            >
+              <span className="text-[9px] font-mono text-zinc-400 tracking-wider">LENS</span>
+              <span className="text-xs font-mono font-semibold tabular-nums text-white mt-0.5">
+                {currentLens.focal}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={cycleFps}
+              className="min-h-[40px] px-1.5 sm:px-2 rounded-lg hover:bg-white/10 flex flex-col items-center justify-center leading-none cursor-pointer transition-colors disabled:opacity-45"
+              title="Tốc độ khung hình (FPS)"
+            >
+              <span className="text-[9px] font-mono text-zinc-400 tracking-wider">FPS</span>
+              <span className="text-xs font-mono font-semibold tabular-nums text-white mt-0.5">
+                {fps}
+              </span>
+            </button>
+
+            <div className="hidden sm:flex flex-col items-center justify-center leading-none px-2">
+              <span className="text-[9px] font-mono text-zinc-400 tracking-wider">SHUTTER</span>
+              <span className="text-xs font-mono font-semibold tabular-nums text-zinc-200 mt-0.5">
+                {shutterSpeedText}
+              </span>
+            </div>
+          </div>
+
+          {/* Center Iconic Blackmagic Cinema Timecode */}
+          <div className="flex flex-col items-center justify-center min-w-0 px-1">
+            <div
+              className={`text-sm sm:text-base font-mono font-semibold tabular-nums tracking-tight leading-none flex items-center gap-1.5 ${
+                isRecording ? 'text-rose-500' : 'text-white'
+              }`}
+            >
+              {isRecording && (
+                <span
+                  className={`w-2 h-2 rounded-full bg-rose-500 shrink-0 ${
+                    isPaused ? '' : 'animate-pulse'
+                  }`}
+                />
+              )}
+              <span>{formatTimecode(recordElapsedMs, fps)}</span>
+            </div>
+            <div className="text-[10px] font-mono tabular-nums text-zinc-400 mt-0.5 leading-none truncate max-w-[150px] sm:max-w-xs">
+              {activeResolution
+                ? `${activeResolution.width}×${activeResolution.height}`
+                : currentRatioLabel}
+              {captureMode === 'video' && stabilizeEnabled ? ' · EIS' : ''}
+            </div>
+          </div>
+
+          {/* Right Cinema Parameters + Iconic Blue LUT Toggle */}
+          <div className="flex items-center gap-1 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => openTrayAt('iso')}
+              className={`min-h-[40px] px-1.5 sm:px-2 rounded-lg flex flex-col items-center justify-center leading-none cursor-pointer transition-colors ${
+                trayOpen && trayTab === 'iso' ? 'bg-blue-600/30 text-blue-300' : 'hover:bg-white/10'
+              }`}
+              title="Chỉnh ISO / Độ sáng"
+            >
+              <span className="text-[9px] font-mono text-zinc-400 tracking-wider">ISO</span>
+              <span className="text-xs font-mono font-semibold tabular-nums text-white mt-0.5">
+                {adjustments.iso}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openTrayAt('wb')}
+              className={`min-h-[40px] px-1.5 sm:px-2 rounded-lg flex flex-col items-center justify-center leading-none cursor-pointer transition-colors ${
+                trayOpen && trayTab === 'wb' ? 'bg-blue-600/30 text-blue-300' : 'hover:bg-white/10'
+              }`}
+              title="Cân bằng trắng Kelvin (WB)"
+            >
+              <span className="text-[9px] font-mono text-zinc-400 tracking-wider">WB</span>
+              <span className="text-xs font-mono font-semibold tabular-nums text-white mt-0.5">
+                {adjustments.wbKelvin}K
+              </span>
+            </button>
+
+            {/* Iconic Blackmagic Blue LUT ON/OFF Button */}
+            <button
+              type="button"
+              onClick={() => onToggleLutEnabled(!lutEnabled)}
+              onPointerDown={() => {
+                if (lutEnabled) setBypassHold(false);
+              }}
+              className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-mono font-bold tracking-wide transition-colors cursor-pointer shrink-0 ${
+                lutEnabled
+                  ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-600/40'
+                  : 'bg-white/10 hover:bg-white/18 text-zinc-400'
+              }`}
+              title="Bật / Tắt LUT màu ngay lập tức"
+            >
+              {lutEnabled ? 'LUT' : 'OFF'}
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Compact Secondary Optical Utility Strip */}
+        <div className="max-w-5xl mx-auto px-2 sm:px-4 py-1.5 border-t border-white/8 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
             <button
               type="button"
               disabled={isRecording}
               onClick={cycleAspectRatio}
-              className="min-h-[40px] min-w-[44px] px-2.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-xs font-mono tabular-nums text-white transition-colors cursor-pointer disabled:opacity-40"
-              title="Tỷ lệ khung hình (Gốc = toàn cảm biến camera)"
+              className="min-h-[32px] px-2 rounded-md bg-white/6 hover:bg-white/12 text-[11px] font-mono tabular-nums text-zinc-200 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              title="Tỷ lệ khung hình"
             >
               {currentRatioLabel}
             </button>
 
             <button
               type="button"
-              onClick={() => setShowGrid((g) => !g)}
-              className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
-                showGrid
-                  ? 'bg-amber-400/25 text-amber-300'
-                  : 'bg-black/45 hover:bg-black/65 text-white/90'
+              onClick={cycleFrameGuide}
+              className={`min-h-[32px] px-2 rounded-md text-[11px] font-mono flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                frameGuide !== 'off'
+                  ? 'bg-blue-600/25 text-blue-300'
+                  : 'bg-white/6 text-zinc-400 hover:text-zinc-200'
               }`}
-              title="Lưới 3×3"
-              aria-label="Bật tắt lưới bố cục 3×3"
+              title="Khung căn bố cục (3×3 / 2.39:1 Điện ảnh)"
             >
-              <Grid3X3 className="w-4 h-4" />
+              <Grid3X3 className="w-3.5 h-3.5" />
+              <span>
+                {frameGuide === 'off' ? 'Lưới' : frameGuide === 'thirds' ? '3×3' : '2.39:1'}
+              </span>
             </button>
 
-            {captureMode === 'photo' ? (
-              <button
-                type="button"
-                onClick={cycleTimer}
-                className={`min-h-[40px] px-2.5 rounded-xl backdrop-blur-md flex items-center gap-1 text-xs font-mono tabular-nums transition-colors cursor-pointer ${
-                  timerSec > 0
-                    ? 'bg-amber-400/25 text-amber-300'
-                    : 'bg-black/45 hover:bg-black/65 text-white/90'
-                }`}
-                title="Hẹn giờ chụp"
-              >
-                <Timer className="w-4 h-4" />
-                {timerSec > 0 && <span>{timerSec}s</span>}
-              </button>
-            ) : (
+            {captureMode === 'video' ? (
               <>
                 <button
                   type="button"
                   onClick={handleToggleStabilize}
-                  className={`min-h-[40px] px-2.5 rounded-xl backdrop-blur-md flex items-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`min-h-[32px] px-2 rounded-md text-[11px] font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                     stabilizeEnabled
-                      ? 'bg-amber-400/25 text-amber-300'
-                      : 'bg-black/45 hover:bg-black/65 text-white/75'
+                      ? 'bg-blue-600/25 text-blue-300'
+                      : 'bg-white/6 text-zinc-400 hover:text-zinc-200'
                   }`}
-                  title="Chống rung điện tử theo cảm biến con quay điện thoại (EIS)"
+                  title="Chống rung con quay điện thoại (EIS)"
                 >
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">Chống rung</span>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>EIS</span>
                 </button>
                 <button
                   type="button"
                   disabled={isRecording}
                   onClick={() => setMicEnabled((m) => !m)}
-                  className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
+                  className={`min-h-[32px] px-2 rounded-md flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40 ${
                     micEnabled
-                      ? 'bg-amber-400/25 text-amber-300'
-                      : 'bg-black/45 hover:bg-black/65 text-white/70'
+                      ? 'bg-blue-600/25 text-blue-300'
+                      : 'bg-white/6 text-zinc-400 hover:text-zinc-200'
                   }`}
-                  title={micEnabled ? 'Tắt micro' : 'Bật micro'}
                   aria-label="Bật tắt micro"
+                  title="Bật tắt micro"
                 >
-                  {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                  {micEnabled ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
                 </button>
               </>
+            ) : (
+              <button
+                type="button"
+                onClick={cycleTimer}
+                className={`min-h-[32px] px-2 rounded-md text-[11px] font-mono flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                  timerSec > 0
+                    ? 'bg-blue-600/25 text-blue-300'
+                    : 'bg-white/6 text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Hẹn giờ chụp"
+              >
+                <Timer className="w-3.5 h-3.5" />
+                <span>{timerSec > 0 ? `${timerSec}s` : 'Hẹn giờ'}</span>
+              </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setShowHistogram((h) => !h)}
+              className={`min-h-[32px] px-2 rounded-md flex items-center justify-center cursor-pointer transition-colors ${
+                showHistogram
+                  ? 'bg-blue-600/25 text-blue-300'
+                  : 'bg-white/6 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="Hiện / Ẩn biểu đồ màu RGB Histogram"
+              aria-label="Biểu đồ màu RGB"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+            </button>
 
             {sourceMode === 'camera' && (
               <button
                 type="button"
                 onClick={() => setMirror((m) => !m)}
-                className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+                className={`min-h-[32px] px-2 rounded-md hidden sm:flex items-center justify-center cursor-pointer transition-colors ${
                   mirror
-                    ? 'bg-amber-400/25 text-amber-300'
-                    : 'bg-black/45 hover:bg-black/65 text-white/90'
+                    ? 'bg-blue-600/25 text-blue-300'
+                    : 'bg-white/6 text-zinc-400 hover:text-zinc-200'
                 }`}
                 title="Lật gương"
                 aria-label="Lật gương"
               >
-                <FlipHorizontal2 className="w-4 h-4" />
+                <FlipHorizontal2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Center Live Status: Recording Timer OR Active Filter + Native Resolution */}
-          <div className="flex flex-col items-center justify-center min-w-0 px-1 text-center">
-            {isRecording ? (
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-mono tabular-nums text-white drop-shadow">
-                <span
-                  className={`w-2.5 h-2.5 rounded-full bg-rose-500 ${isPaused ? '' : 'animate-pulse'}`}
-                />
-                <span className="font-sans font-semibold text-rose-400">
-                  {isPaused ? 'Tạm dừng' : 'Đang quay'}
-                </span>
-                <span>{formatDuration(recordSeconds)}</span>
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center gap-1.5 text-xs text-white/95 drop-shadow truncate max-w-[155px] sm:max-w-xs">
-                  <span className="font-semibold truncate">
-                    {bypassEffects ? 'Ảnh gốc' : activeColorMode.name}
-                  </span>
-                  {!bypassEffects && activeVintage.id !== 'none' && (
-                    <>
-                      <span aria-hidden="true" className="text-white/50">
-                        ·
-                      </span>
-                      <span className="text-amber-300 font-semibold truncate">
-                        {activeVintage.name}
-                      </span>
-                    </>
-                  )}
-                </div>
-                {sourceMode === 'camera' && activeResolution && (
-                  <div className="text-[10px] font-mono tabular-nums text-white/65 leading-tight mt-0.5">
-                    {activeResolution.width}×{activeResolution.height}
-                    {captureMode === 'video' && stabilizeEnabled ? ' · EIS' : ''}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          {/* Right Quick Actions + In-App Phone Install Button */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {!isRecording && <PWAInstallButton variant="hud" />}
 
             {sourceMode !== 'camera' && (
               <button
                 type="button"
                 onClick={() => setSourceMode('camera')}
-                className="min-h-[40px] px-3 rounded-xl bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                className="min-h-[32px] px-2.5 rounded-md bg-blue-600 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
               >
-                Mở Camera
+                Camera
               </button>
             )}
 
@@ -1291,7 +1433,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setSampleIndex((i) => (i + 1) % SAMPLE_SCENES.length)}
-                className="min-h-[40px] px-2.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-xs text-white whitespace-nowrap cursor-pointer"
+                className="min-h-[32px] px-2 rounded-md bg-white/8 hover:bg-white/14 text-[11px] text-white whitespace-nowrap cursor-pointer"
               >
                 Đổi mẫu
               </button>
@@ -1299,52 +1441,82 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
             <button
               type="button"
-              onPointerDown={() => setBypassEffects(true)}
-              onPointerUp={() => setBypassEffects(false)}
-              onPointerLeave={() => setBypassEffects(false)}
-              onPointerCancel={() => setBypassEffects(false)}
-              className={`min-h-[40px] min-w-[40px] sm:px-3 rounded-xl backdrop-blur-md flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                bypassEffects
-                  ? 'bg-white text-zinc-950'
-                  : 'bg-black/45 hover:bg-black/65 text-white/90'
-              }`}
-              title="Nhấn giữ để xem ảnh gốc"
-              aria-label="Nhấn giữ xem ảnh gốc"
-            >
-              <Eye className="w-4 h-4" />
-              <span className="hidden sm:inline">Gốc</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => openTrayAt('settings')}
-              className={`min-h-[40px] min-w-[40px] rounded-xl backdrop-blur-md flex items-center justify-center transition-colors cursor-pointer ${
+              className={`min-h-[32px] min-w-[32px] px-2 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
                 trayOpen && trayTab === 'settings'
-                  ? 'bg-amber-400 text-zinc-950'
-                  : 'bg-black/45 hover:bg-black/65 text-white/90'
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-white/6 hover:bg-white/12 text-zinc-200'
               }`}
-              title="Cài đặt tự động lưu & tải app về điện thoại"
+              title="Cài đặt lưu trữ & tải ứng dụng"
               aria-label="Cài đặt"
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
       </header>
 
-      {/* BOTTOM ERGONOMIC CAMERA DECK (generous safe-area clearance above Android nav bar & iOS home indicator) */}
-      <div className="absolute bottom-0 left-0 right-0 z-20 px-3 sm:px-5 pt-8 pb-[calc(env(safe-area-inset-bottom,0px)+28px)] sm:pb-7 bg-gradient-to-t from-black/95 via-black/70 to-transparent pointer-events-none">
+      {/* =====================================================================
+          BOTTOM BLACKMAGIC CINEMA CONTROL DECK
+         ===================================================================== */}
+      <div className="absolute bottom-0 left-0 right-0 z-20 px-3 sm:px-5 pt-6 pb-[calc(env(safe-area-inset-bottom,0px)+28px)] sm:pb-7 bg-gradient-to-t from-black/95 via-black/75 to-transparent pointer-events-none">
         <div className="max-w-2xl mx-auto space-y-2.5 pointer-events-auto">
-          {/* Expandable Floating Filter & Color Tray */}
+          {/* Live RGB Histogram + Quick Active LUT Bar (only when tray is collapsed for unobstructed framing) */}
+          {!trayOpen && (
+            <div className="flex items-end justify-between gap-2">
+              {showHistogram ? <LiveHistogram data={histogramData} /> : <div />}
+
+              {/* Blackmagic Floating Quick LUT Switcher (< 01 · Trời Xanh Rực Rỡ >) */}
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-black/65 backdrop-blur-md border border-white/12 max-w-[70%] sm:max-w-sm">
+                <button
+                  type="button"
+                  onClick={() => stepLut(-1)}
+                  className="min-h-[34px] min-w-[32px] rounded-lg hover:bg-white/12 text-zinc-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label="LUT trước"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openTrayAt('lut')}
+                  className="min-h-[34px] px-2 rounded-lg hover:bg-white/10 flex items-center gap-2 min-w-0 cursor-pointer"
+                  title="Mở danh sách đầy đủ 30 màu LUT"
+                >
+                  <div className="flex flex-col w-1.5 h-5 rounded-xs overflow-hidden shrink-0">
+                    <span className="flex-1" style={{ backgroundColor: activeLut.swatch[0] }} />
+                    <span className="flex-1" style={{ backgroundColor: activeLut.swatch[1] }} />
+                    <span className="flex-1" style={{ backgroundColor: activeLut.swatch[2] }} />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <div className="text-[11px] font-semibold text-white truncate">
+                      {lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'LUT Đang tắt'}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => stepLut(1)}
+                  className="min-h-[34px] min-w-[32px] rounded-lg hover:bg-white/12 text-zinc-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                  aria-label="LUT tiếp theo"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Expandable Blackmagic 30-LUT / ISO / WB / Tune / Settings Panel */}
           {trayOpen && (
             <FilterControlPanel
               activeTab={trayTab}
               onChangeTab={setTrayTab}
               onClose={() => setTrayOpen(false)}
-              colorModeId={colorModeId}
-              onSelectColorMode={onSelectColorMode}
-              vintageFilterId={vintageFilterId}
-              onSelectVintageFilter={onSelectVintageFilter}
+              lutId={lutId}
+              lutEnabled={lutEnabled}
+              onSelectLut={onSelectLut}
+              onToggleLutEnabled={onToggleLutEnabled}
               adjustments={adjustments}
               onChangeAdjustments={onChangeAdjustments}
               savePrefs={savePrefs}
@@ -1354,85 +1526,60 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             />
           )}
 
-          {/* Quick Zoom + Color/Vintage Action Strip */}
+          {/* Lens Steps + Quick LUT / Tune Bar */}
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/50 backdrop-blur-md">
-              {ZOOM_LEVELS.map((z) => (
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/8">
+              {LENS_STEPS.map((l) => (
                 <button
-                  key={z}
+                  key={l.zoom}
                   type="button"
-                  onClick={() => setZoom(z)}
-                  className={`min-h-[34px] min-w-[36px] px-2 rounded-lg text-xs font-mono tabular-nums transition-colors cursor-pointer ${
-                    zoom === z
-                      ? 'bg-amber-400 text-zinc-950 font-semibold'
-                      : 'text-white/80 hover:text-white'
+                  onClick={() => setZoom(l.zoom)}
+                  className={`min-h-[32px] min-w-[36px] px-2 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                    zoom === l.zoom
+                      ? 'bg-zinc-100 text-zinc-950 font-semibold'
+                      : 'text-zinc-300 hover:text-white'
                   }`}
                 >
-                  {z}×
+                  {l.zoom}×
                 </button>
               ))}
             </div>
 
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/50 backdrop-blur-md">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/8">
               <button
                 type="button"
-                onClick={() => openTrayAt('color')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  trayOpen && trayTab === 'color'
-                    ? 'bg-amber-400 text-zinc-950'
-                    : 'text-white/90 hover:bg-white/10'
+                onClick={() => openTrayAt('lut')}
+                className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  trayOpen && trayTab === 'lut'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-zinc-100 hover:bg-white/10'
                 }`}
               >
-                Màu sắc
-              </button>
-              <button
-                type="button"
-                onClick={() => openTrayAt('vintage')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                  trayOpen && trayTab === 'vintage'
-                    ? 'bg-amber-400 text-zinc-950'
-                    : activeVintage.id !== 'none'
-                      ? 'text-amber-300 hover:bg-white/10'
-                      : 'text-white/90 hover:bg-white/10'
-                }`}
-              >
-                Vintage
+                <Layers className="w-3.5 h-3.5" />
+                <span>30 LUT</span>
               </button>
               <button
                 type="button"
                 onClick={() => openTrayAt('tune')}
-                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                   trayOpen && trayTab === 'tune'
-                    ? 'bg-amber-400 text-zinc-950'
-                    : 'text-white/90 hover:bg-white/10'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-zinc-200 hover:bg-white/10'
                 }`}
               >
-                Chỉnh
+                Chỉnh màu
               </button>
             </div>
           </div>
 
-          {/* Photo / Video Mode Selector */}
-          <div className="flex items-center justify-center gap-6">
-            <button
-              type="button"
-              disabled={isRecording}
-              onClick={() => handleSwitchMode('photo')}
-              className={`min-h-[32px] px-2 text-xs font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-40 relative ${
-                captureMode === 'photo' ? 'text-amber-400' : 'text-white/65 hover:text-white'
-              }`}
-            >
-              ẢNH
-              {captureMode === 'photo' && (
-                <span className="absolute left-1 right-1 bottom-0 h-[2px] bg-amber-400 rounded-full" />
-              )}
-            </button>
+          {/* VIDEO / PHOTO Cinema Mode Switch */}
+          <div className="flex items-center justify-center gap-7">
             <button
               type="button"
               disabled={isRecording}
               onClick={() => handleSwitchMode('video')}
-              className={`min-h-[32px] px-2 text-xs font-semibold tracking-wide transition-colors cursor-pointer disabled:opacity-40 relative ${
-                captureMode === 'video' ? 'text-rose-400' : 'text-white/65 hover:text-white'
+              className={`min-h-[30px] px-2 text-xs font-mono font-semibold tracking-wider transition-colors cursor-pointer disabled:opacity-40 relative ${
+                captureMode === 'video' ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
               }`}
             >
               VIDEO
@@ -1440,17 +1587,30 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 <span className="absolute left-1 right-1 bottom-0 h-[2px] bg-rose-500 rounded-full" />
               )}
             </button>
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => handleSwitchMode('photo')}
+              className={`min-h-[30px] px-2 text-xs font-mono font-semibold tracking-wider transition-colors cursor-pointer disabled:opacity-40 relative ${
+                captureMode === 'photo' ? 'text-blue-400' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              PHOTO
+              {captureMode === 'photo' && (
+                <span className="absolute left-1 right-1 bottom-0 h-[2px] bg-blue-500 rounded-full" />
+              )}
+            </button>
           </div>
 
-          {/* Iconic 3-Column Native Camera Shutter Bar */}
+          {/* Iconic 3-Column Blackmagic Shutter / Record Bar */}
           <div className="grid grid-cols-3 items-center pt-0.5">
-            {/* Left: Gallery Thumbnail Shortcut */}
+            {/* Left: Media Clips / Gallery Thumbnail */}
             <div className="flex items-center justify-start gap-2.5">
               <button
                 type="button"
                 onClick={onOpenGallery}
-                className="relative w-12 h-12 rounded-2xl overflow-hidden bg-zinc-900/90 border border-white/25 hover:border-amber-400 transition-colors flex items-center justify-center shrink-0 cursor-pointer shadow-lg"
-                title="Mở thư viện ảnh & video"
+                className="relative w-12 h-12 rounded-xl overflow-hidden bg-zinc-900/90 border border-white/20 hover:border-blue-400 transition-colors flex items-center justify-center shrink-0 cursor-pointer shadow-lg"
+                title="Mở thư viện Media Clips"
                 aria-label="Mở thư viện"
               >
                 {latestItem ? (
@@ -1477,19 +1637,19 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 className="hidden sm:flex flex-col items-start text-left cursor-pointer"
               >
                 <span className="text-xs font-semibold text-white">Thư viện</span>
-                <span className="text-[11px] font-mono tabular-nums text-white/65">
-                  {galleryCount} tệp
+                <span className="text-[11px] font-mono tabular-nums text-zinc-400">
+                  {galleryCount} clips
                 </span>
               </button>
             </div>
 
-            {/* Center: Tactile Shutter / Video Trigger */}
+            {/* Center: Iconic Blackmagic Red Record / White Shutter Button */}
             <div className="flex items-center justify-center gap-3">
               {isRecording && (
                 <button
                   type="button"
                   onClick={togglePauseRecording}
-                  className="w-11 h-11 rounded-full bg-black/60 hover:bg-black/80 border border-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="w-11 h-11 rounded-full bg-black/70 hover:bg-black/90 border border-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
                   aria-label={isPaused ? 'Tiếp tục quay' : 'Tạm dừng quay'}
                 >
                   {isPaused ? (
@@ -1510,13 +1670,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                       ? 'Dừng quay video và lưu'
                       : 'Bắt đầu quay video'
                 }
-                className="w-[70px] h-[70px] rounded-full border-[4px] border-white p-1.5 flex items-center justify-center active:scale-95 transition-transform cursor-pointer shadow-2xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-400"
+                className="w-[70px] h-[70px] rounded-full border-[3.5px] border-zinc-200 p-1.5 flex items-center justify-center active:scale-95 transition-transform cursor-pointer shadow-2xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-blue-500"
               >
                 {captureMode === 'photo' ? (
                   <span className="w-full h-full rounded-full bg-white hover:bg-zinc-100 block transition-colors" />
                 ) : isRecording ? (
-                  <span className="w-6 h-6 rounded-md bg-rose-500 flex items-center justify-center">
-                    <Square className="w-3.5 h-3.5 text-rose-500 fill-rose-500" />
+                  <span className="w-6 h-6 rounded-md bg-rose-600 flex items-center justify-center">
+                    <Square className="w-3.5 h-3.5 text-rose-600 fill-rose-600" />
                   </span>
                 ) : (
                   <span className="w-full h-full rounded-full bg-rose-600 hover:bg-rose-500 block transition-colors" />
@@ -1530,7 +1690,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 type="button"
                 disabled={isRecording}
                 onClick={handleFlipCamera}
-                className="w-12 h-12 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                className="w-12 h-12 rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md border border-white/18 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
                 title="Đổi camera trước / sau"
                 aria-label="Đổi camera trước / sau"
               >

@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, WifiOff } from 'lucide-react';
 import {
-  ColorModeId,
   GalleryItemRecord,
   GalleryItemView,
   ManualAdjustments,
   SavePreferences,
-  VintageFilterId,
 } from './types/camera';
 import { DEFAULT_ADJUSTMENTS } from './lib/filters';
 import {
@@ -63,8 +61,8 @@ function revokeItemUrls(item: GalleryItemView): void {
 
 export default function App() {
   const [galleryOpen, setGalleryOpen] = useState<boolean>(false);
-  const [colorModeId, setColorModeId] = useState<ColorModeId>('vivid');
-  const [vintageFilterId, setVintageFilterId] = useState<VintageFilterId>('none');
+  const [lutId, setLutId] = useState<string>('sky-vivid');
+  const [lutEnabled, setLutEnabled] = useState<boolean>(true);
   const [adjustments, setAdjustments] = useState<ManualAdjustments>(DEFAULT_ADJUSTMENTS);
   const [savePrefs, setSavePrefs] = useState<SavePreferences>(loadInitialSavePrefs);
 
@@ -180,12 +178,12 @@ export default function App() {
 
   return (
     <div className="h-dvh w-full bg-black text-[#F4F4F5] overflow-hidden relative">
-      {/* Main Full-Screen Camera App (always mounted immediately on open) */}
+      {/* Main Blackmagic-Style Full-Screen Camera */}
       <CameraStudio
-        colorModeId={colorModeId}
-        onSelectColorMode={setColorModeId}
-        vintageFilterId={vintageFilterId}
-        onSelectVintageFilter={setVintageFilterId}
+        lutId={lutId}
+        lutEnabled={lutEnabled}
+        onSelectLut={setLutId}
+        onToggleLutEnabled={setLutEnabled}
         adjustments={adjustments}
         onChangeAdjustments={setAdjustments}
         savePrefs={savePrefs}
@@ -197,14 +195,14 @@ export default function App() {
         onOpenGallery={() => setGalleryOpen(true)}
       />
 
-      {/* Full-Screen Gallery Drawer Overlay */}
+      {/* Full-Screen Media / Clips Library Overlay */}
       {galleryOpen && (
         <div className="fixed inset-0 z-40 flex flex-col bg-[#070708]">
           <div className="h-14 px-4 sm:px-6 border-b border-white/10 bg-[#0B0B0D] flex items-center justify-between gap-4 shrink-0">
             <button
               type="button"
               onClick={() => setGalleryOpen(false)}
-              className="min-h-[40px] px-2 -ml-2 rounded-lg text-sm font-semibold text-zinc-100 hover:text-amber-400 flex items-center gap-2 transition-colors cursor-pointer"
+              className="min-h-[40px] px-2 -ml-2 rounded-lg text-sm font-semibold text-zinc-100 hover:text-blue-400 flex items-center gap-2 transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Quay lại Camera</span>
@@ -247,8 +245,8 @@ export default function App() {
 
       {/* Brief Non-blocking Auto-Save Confirmation */}
       {toast && !galleryOpen && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-xl bg-black/80 backdrop-blur-md border border-white/15 shadow-2xl flex items-center gap-2.5 max-w-[90vw]">
-          <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-xl bg-black/85 backdrop-blur-md border border-white/15 shadow-2xl flex items-center gap-2.5 max-w-[90vw]">
+          <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0" />
           <span className="text-xs text-zinc-100 whitespace-nowrap truncate">{toast.message}</span>
           {toast.itemId && (
             <button
@@ -257,7 +255,7 @@ export default function App() {
                 setLightboxId(toast.itemId ?? null);
                 setToast(null);
               }}
-              className="text-xs font-semibold text-amber-400 hover:text-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-xs font-semibold text-blue-400 hover:text-blue-300 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Xem
             </button>

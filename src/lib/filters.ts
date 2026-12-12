@@ -1,11 +1,10 @@
 import {
   AspectRatioId,
-  ColorModeId,
-  ColorModePreset,
+  HistogramData,
+  LutCategory,
+  LutPreset,
   ManualAdjustments,
   SampleScene,
-  VintageFilterId,
-  VintageFilterPreset,
 } from '../types/camera';
 
 export const SAMPLE_SCENES: SampleScene[] = [
@@ -24,140 +23,267 @@ export const SAMPLE_SCENES: SampleScene[] = [
 ];
 
 export const DEFAULT_ADJUSTMENTS: ManualAdjustments = {
+  iso: 400,
+  wbKelvin: 5600,
+  tint: 0,
   saturation: 100,
   contrast: 100,
-  brightness: 100,
-  warmth: 0,
   grain: 0,
   vignette: 0,
   lightLeak: 0,
-  filterIntensity: 100,
+  lutIntensity: 100,
   dateStamp: false,
 };
 
-export const COLOR_MODES: ColorModePreset[] = [
-  {
-    id: 'natural',
-    name: 'Tự nhiên',
-    subtitle: 'Cân bằng màu trung thực',
-    swatch: ['#D4D4D8', '#A1A1AA', '#52525B'],
-    saturation: 1.0,
-    contrast: 1.0,
-    brightness: 1.0,
-    warmth: 0,
-  },
-  {
-    id: 'vivid',
-    name: 'Sống động',
-    subtitle: 'Màu sắc tươi tắn, sắc nét',
-    swatch: ['#F59E0B', '#10B981', '#3B82F6'],
-    saturation: 1.38,
-    contrast: 1.1,
-    brightness: 1.03,
-    warmth: 6,
-    highlightTint: 'rgba(255, 240, 210, 0.06)',
-  },
-  {
-    id: 'vivid-hdr',
-    name: 'Rực rỡ HDR',
-    subtitle: 'Tương phản sâu, dải màu nổi bật',
-    swatch: ['#EF4444', '#F59E0B', '#06B6D4'],
-    saturation: 1.58,
-    contrast: 1.2,
-    brightness: 1.04,
-    warmth: 4,
-    highlightTint: 'rgba(255, 250, 240, 0.07)',
-    shadowTint: 'rgba(10, 22, 42, 0.08)',
-  },
-  {
-    id: 'cinematic',
-    name: 'Điện ảnh',
-    subtitle: 'Xanh lam vùng tối, cam ấm vùng sáng',
-    swatch: ['#0F766E', '#1E3A5F', '#D97706'],
-    saturation: 1.15,
-    contrast: 1.16,
-    brightness: 0.98,
-    warmth: -4,
-    highlightTint: 'rgba(255, 196, 120, 0.09)',
-    shadowTint: 'rgba(12, 48, 66, 0.14)',
-  },
-  {
-    id: 'golden-vivid',
-    name: 'Nắng ấm rực rỡ',
-    subtitle: 'Tôn da rạng rỡ, ánh nắng vàng',
-    swatch: ['#FBBF24', '#F97316', '#E11D48'],
-    saturation: 1.32,
-    contrast: 1.08,
-    brightness: 1.05,
-    warmth: 18,
-    highlightTint: 'rgba(255, 200, 115, 0.1)',
-  },
+export const LUT_CATEGORIES: { id: LutCategory; label: string }[] = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'special', label: 'Đặc biệt' },
+  { id: 'film', label: 'Film cổ' },
+  { id: 'cinematic', label: 'Cinematic' },
+  { id: 'nature', label: 'Thiên nhiên' },
 ];
 
-export const VINTAGE_FILTERS: VintageFilterPreset[] = [
+export const LUT_PRESETS: LutPreset[] = [
+  // =========================================================================
+  // GÓI 1: ĐẶC BIỆT — MÀU SÁNG, TRỜI XANH, ĐƯỜNG PHỐ, KIẾN TRÚC
+  // =========================================================================
   {
-    id: 'none',
-    name: 'Không bộ lọc',
-    filmCode: 'RAW',
-    description: 'Giữ nguyên chế độ màu sắc đã chọn',
-    swatch: ['#71717A', '#3F3F46', '#18181B'],
-    saturation: 1.0,
-    contrast: 1.0,
-    brightness: 1.0,
+    id: 'sky-vivid',
+    code: '01',
+    name: 'Trời Xanh Rực Rỡ',
+    category: 'special',
+    subtitle: 'Trời xanh sâu, lá cây tươi rực chuẩn Blackmagic',
+    swatch: ['#2563EB', '#10B981', '#FACC15'],
+    saturation: 1.56,
+    contrast: 1.15,
+    brightness: 1.03,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: -4,
+    fade: 0,
+    shadowTint: 'rgba(10, 42, 92, 0.12)',
+    shadowBlend: 'multiply',
+    highlightTint: 'rgba(235, 248, 255, 0.08)',
+    highlightBlend: 'screen',
+    grain: 0,
+    vignette: 12,
+    lightLeak: 0,
+  },
+  {
+    id: 'old-quarter-sun',
+    code: '02',
+    name: 'Phố Cổ Nắng Sáng',
+    category: 'special',
+    subtitle: 'Tone sáng ấm đường phố, nhà cửa cổ hoài niệm',
+    swatch: ['#F59E0B', '#FDE68A', '#78350F'],
+    saturation: 1.24,
+    contrast: 1.08,
+    brightness: 1.06,
+    sepia: 0.14,
+    grayscale: 0,
+    hueRotate: -3,
+    fade: 0.04,
+    highlightTint: 'rgba(255, 224, 165, 0.12)',
+    highlightBlend: 'soft-light',
+    grain: 10,
+    vignette: 14,
+    lightLeak: 0,
+  },
+  {
+    id: 'vivid-pro',
+    code: '03',
+    name: 'Sống Động Pro',
+    category: 'special',
+    subtitle: 'Màu sắc trung thực, rực rỡ và trong trẻo',
+    swatch: ['#F97316', '#22C55E', '#3B82F6'],
+    saturation: 1.4,
+    contrast: 1.12,
+    brightness: 1.03,
     sepia: 0,
     grayscale: 0,
     hueRotate: 0,
     fade: 0,
-    tintColor: 'rgba(0,0,0,0)',
-    tintBlend: 'source-over',
+    highlightTint: 'rgba(255, 248, 232, 0.06)',
+    highlightBlend: 'screen',
     grain: 0,
-    vignette: 0,
+    vignette: 8,
     lightLeak: 0,
   },
   {
+    id: 'danang-sunset',
+    code: '04',
+    name: 'Nắng Chiều Đà Nẵng',
+    category: 'special',
+    subtitle: 'Ánh nắng chiều trong veo, vàng dịu ven biển',
+    swatch: ['#FB923C', '#38BDF8', '#FEF08A'],
+    saturation: 1.32,
+    contrast: 1.1,
+    brightness: 1.05,
+    sepia: 0.12,
+    grayscale: 0,
+    hueRotate: -5,
+    fade: 0.03,
+    highlightTint: 'rgba(255, 198, 128, 0.14)',
+    highlightBlend: 'soft-light',
+    shadowTint: 'rgba(18, 52, 86, 0.1)',
+    shadowBlend: 'multiply',
+    grain: 8,
+    vignette: 14,
+    lightLeak: 8,
+    lightLeakColor: ['rgba(255, 178, 86, 0.25)', 'rgba(255, 226, 150, 0.1)'],
+  },
+  {
+    id: 'tokyo-airy',
+    code: '05',
+    name: 'Trong Trẻo Nhật Bản',
+    category: 'special',
+    subtitle: 'Ánh sáng nhẹ, xanh dịu kiểu phim điện ảnh Nhật',
+    swatch: ['#BAE6FD', '#99F6E4', '#E4E4E7'],
+    saturation: 1.1,
+    contrast: 0.98,
+    brightness: 1.08,
+    sepia: 0.04,
+    grayscale: 0,
+    hueRotate: 4,
+    fade: 0.08,
+    tintColor: 'rgba(198, 235, 245, 0.14)',
+    tintBlend: 'soft-light',
+    grain: 6,
+    vignette: 8,
+    lightLeak: 0,
+  },
+  {
+    id: 'summer-emerald',
+    code: '06',
+    name: 'Xanh Ngọc Mùa Hè',
+    category: 'special',
+    subtitle: 'Tôn sắc xanh thiên nhiên, trời mây tươi mát',
+    swatch: ['#06B6D4', '#10B981', '#A7F3D0'],
+    saturation: 1.36,
+    contrast: 1.09,
+    brightness: 1.04,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: 6,
+    fade: 0.02,
+    tintColor: 'rgba(34, 211, 238, 0.09)',
+    tintBlend: 'soft-light',
+    grain: 0,
+    vignette: 10,
+    lightLeak: 0,
+  },
+
+  // =========================================================================
+  // GÓI 2: FILM CỔ ĐIỂN — VINTAGE, QUÁN CAFE CỔ, HOÀI NIỆM
+  // =========================================================================
+  {
     id: 'kodak-gold',
-    name: 'Kodak Gold',
-    filmCode: 'GOLD 200',
-    description: 'Tông vàng hoài niệm, hạt mịn ấm áp',
+    code: '07',
+    name: 'Kodak Gold 200',
+    category: 'film',
+    subtitle: 'Tông vàng hoài niệm, hạt phim mịn ấm áp',
     swatch: ['#F59E0B', '#D97706', '#78350F'],
-    saturation: 1.12,
-    contrast: 1.06,
+    saturation: 1.16,
+    contrast: 1.08,
     brightness: 1.03,
     sepia: 0.24,
     grayscale: 0,
     hueRotate: -4,
     fade: 0.08,
-    tintColor: 'rgba(255, 198, 92, 0.14)',
+    tintColor: 'rgba(255, 198, 92, 0.15)',
     tintBlend: 'soft-light',
-    grain: 26,
+    grain: 24,
     vignette: 22,
     lightLeak: 14,
-    lightLeakColor: ['rgba(255, 136, 48, 0.34)', 'rgba(255, 206, 98, 0.12)'],
+    lightLeakColor: ['rgba(255, 136, 48, 0.32)', 'rgba(255, 206, 98, 0.12)'],
+  },
+  {
+    id: 'kodak-portra',
+    code: '08',
+    name: 'Kodak Portra 400',
+    category: 'film',
+    subtitle: 'Tôn da tự nhiên, vùng sáng kem mịn cao cấp',
+    swatch: ['#FDBA74', '#E7E5E4', '#A8A29E'],
+    saturation: 1.04,
+    contrast: 1.02,
+    brightness: 1.05,
+    sepia: 0.16,
+    grayscale: 0,
+    hueRotate: -2,
+    fade: 0.12,
+    highlightTint: 'rgba(255, 224, 192, 0.14)',
+    highlightBlend: 'soft-light',
+    grain: 18,
+    vignette: 16,
+    lightLeak: 0,
   },
   {
     id: 'fuji-superia',
-    name: 'Fuji Superia',
-    filmCode: 'X-TRA 400',
-    description: 'Vùng tối ánh xanh ngọc, màu phim Nhật',
+    code: '09',
+    name: 'Fuji Superia 400',
+    category: 'film',
+    subtitle: 'Vùng tối ánh xanh ngọc, màu phim đường phố Nhật',
     swatch: ['#10B981', '#0D9488', '#1E293B'],
-    saturation: 1.08,
+    saturation: 1.12,
     contrast: 1.1,
     brightness: 1.01,
     sepia: 0.1,
     grayscale: 0,
     hueRotate: 6,
     fade: 0.1,
-    tintColor: 'rgba(32, 168, 134, 0.13)',
+    tintColor: 'rgba(32, 168, 134, 0.14)',
     tintBlend: 'soft-light',
-    grain: 32,
+    grain: 28,
     vignette: 24,
     lightLeak: 0,
   },
   {
+    id: 'fuji-classic-chrome',
+    code: '10',
+    name: 'Fuji Classic Chrome',
+    category: 'film',
+    subtitle: 'Sắc độ trầm tinh tế, tương phản phóng sự tài liệu',
+    swatch: ['#64748B', '#92400E', '#1E293B'],
+    saturation: 0.84,
+    contrast: 1.18,
+    brightness: 0.99,
+    sepia: 0.14,
+    grayscale: 0,
+    hueRotate: 2,
+    fade: 0.08,
+    shadowTint: 'rgba(24, 38, 52, 0.14)',
+    shadowBlend: 'multiply',
+    grain: 20,
+    vignette: 26,
+    lightLeak: 0,
+  },
+  {
+    id: 'vintage-cafe',
+    code: '11',
+    name: 'Quán Cafe Cổ',
+    category: 'film',
+    subtitle: 'Tông nâu gỗ trầm ấm, đậm chất quán cafe xưa',
+    swatch: ['#92400E', '#B45309', '#451A03'],
+    saturation: 0.94,
+    contrast: 1.12,
+    brightness: 0.96,
+    sepia: 0.36,
+    grayscale: 0,
+    hueRotate: -6,
+    fade: 0.14,
+    tintColor: 'rgba(180, 108, 48, 0.2)',
+    tintBlend: 'soft-light',
+    grain: 30,
+    vignette: 34,
+    lightLeak: 16,
+    lightLeakColor: ['rgba(232, 128, 48, 0.34)', 'rgba(250, 198, 106, 0.14)'],
+  },
+  {
     id: 'polaroid-600',
+    code: '12',
     name: 'Polaroid 600',
-    filmCode: 'INSTANT',
-    description: 'Màu kem dịu, đen mờ cổ điển, nhẹ mắt',
+    category: 'film',
+    subtitle: 'Màu kem dịu, đen mờ cổ điển máy ảnh lấy liền',
     swatch: ['#FDE68A', '#93C5FD', '#78716C'],
     saturation: 0.88,
     contrast: 0.94,
@@ -174,30 +300,11 @@ export const VINTAGE_FILTERS: VintageFilterPreset[] = [
     lightLeakColor: ['rgba(255, 184, 110, 0.28)', 'rgba(130, 196, 224, 0.12)'],
   },
   {
-    id: 'cinestill-800t',
-    name: 'Cinestill 800T',
-    filmCode: 'TUNGSTEN',
-    description: 'Ánh xanh đêm điện ảnh, viền đỏ nhẹ',
-    swatch: ['#38BDF8', '#1D4ED8', '#E11D48'],
-    saturation: 1.14,
-    contrast: 1.16,
-    brightness: 0.96,
-    sepia: 0.06,
-    grayscale: 0,
-    hueRotate: -10,
-    fade: 0.09,
-    tintColor: 'rgba(38, 118, 186, 0.18)',
-    tintBlend: 'soft-light',
-    grain: 38,
-    vignette: 32,
-    lightLeak: 24,
-    lightLeakColor: ['rgba(232, 54, 68, 0.32)', 'rgba(42, 132, 210, 0.15)'],
-  },
-  {
     id: 'retro-70s',
-    name: 'Thập niên 70',
-    filmCode: '1974 SUN',
-    description: 'Ánh nắng phai màu, rò sáng cạnh phim',
+    code: '13',
+    name: 'Thập Niên 70',
+    category: 'film',
+    subtitle: 'Ánh nắng phai màu cổ, rò sáng cạnh phim ấm',
     swatch: ['#EA580C', '#CA8A04', '#92400E'],
     saturation: 0.96,
     contrast: 0.98,
@@ -208,66 +315,382 @@ export const VINTAGE_FILTERS: VintageFilterPreset[] = [
     fade: 0.18,
     tintColor: 'rgba(236, 148, 62, 0.2)',
     tintBlend: 'soft-light',
-    grain: 42,
+    grain: 38,
     vignette: 38,
-    lightLeak: 48,
-    lightLeakColor: ['rgba(255, 96, 36, 0.46)', 'rgba(255, 194, 72, 0.2)'],
+    lightLeak: 46,
+    lightLeakColor: ['rgba(255, 96, 36, 0.44)', 'rgba(255, 194, 72, 0.2)'],
   },
   {
     id: 'ilford-hp5',
-    name: 'Ilford HP5',
-    filmCode: 'B&W 400',
-    description: 'Đen trắng tương phản cao, hạt bạc cổ điển',
+    code: '14',
+    name: 'Ilford HP5 B&W',
+    category: 'film',
+    subtitle: 'Đen trắng tương phản cao, hạt bạc 400-ISO',
     swatch: ['#F4F4F5', '#71717A', '#09090B'],
-    saturation: 0.0,
+    saturation: 0,
     contrast: 1.28,
     brightness: 1.02,
     sepia: 0.04,
     grayscale: 1,
     hueRotate: 0,
     fade: 0.1,
-    tintColor: 'rgba(220, 218, 212, 0.06)',
+    grain: 42,
+    vignette: 34,
+    lightLeak: 0,
+  },
+
+  // =========================================================================
+  // GÓI 3: CINEMATIC — ĐIỆN ẢNH, BAN ĐÊM, ĐƯỜNG PHỐ, XE CỘ
+  // =========================================================================
+  {
+    id: 'teal-orange',
+    code: '15',
+    name: 'Teal & Orange Pro',
+    category: 'cinematic',
+    subtitle: 'Chuẩn phim rạp: xanh lam vùng tối, cam ấm vùng sáng',
+    swatch: ['#0D9488', '#1E3A5F', '#F97316'],
+    saturation: 1.24,
+    contrast: 1.18,
+    brightness: 0.99,
+    sepia: 0.06,
+    grayscale: 0,
+    hueRotate: -4,
+    fade: 0.05,
+    shadowTint: 'rgba(10, 62, 82, 0.2)',
+    shadowBlend: 'multiply',
+    highlightTint: 'rgba(255, 168, 86, 0.14)',
+    highlightBlend: 'soft-light',
+    grain: 12,
+    vignette: 24,
+    lightLeak: 0,
+  },
+  {
+    id: 'cinestill-800t',
+    code: '16',
+    name: 'Cinestill 800T',
+    category: 'cinematic',
+    subtitle: 'Phim đêm tungsten xanh lạnh, ánh đèn viền đỏ',
+    swatch: ['#38BDF8', '#1D4ED8', '#E11D48'],
+    saturation: 1.18,
+    contrast: 1.16,
+    brightness: 0.96,
+    sepia: 0.05,
+    grayscale: 0,
+    hueRotate: -10,
+    fade: 0.08,
+    tintColor: 'rgba(38, 118, 186, 0.18)',
     tintBlend: 'soft-light',
-    grain: 48,
+    grain: 32,
+    vignette: 32,
+    lightLeak: 24,
+    lightLeakColor: ['rgba(232, 54, 68, 0.32)', 'rgba(42, 132, 210, 0.15)'],
+  },
+  {
+    id: 'night-city',
+    code: '17',
+    name: 'Đêm Thành Phố',
+    category: 'cinematic',
+    subtitle: 'Xanh dương đậm ban đêm, đèn phố và xe cộ nổi khối',
+    swatch: ['#1E3A8A', '#0EA5E9', '#F59E0B'],
+    saturation: 1.26,
+    contrast: 1.24,
+    brightness: 0.94,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: -6,
+    fade: 0.04,
+    shadowTint: 'rgba(12, 24, 68, 0.24)',
+    shadowBlend: 'multiply',
+    highlightTint: 'rgba(255, 198, 92, 0.1)',
+    highlightBlend: 'screen',
+    grain: 16,
     vignette: 36,
     lightLeak: 0,
   },
   {
+    id: 'cyber-neon',
+    code: '18',
+    name: 'Neon Đêm Xe Cộ',
+    category: 'cinematic',
+    subtitle: 'Đèn xe rực sắc tím hồng & xanh lam ban đêm',
+    swatch: ['#06B6D4', '#A855F7', '#F43F5E'],
+    saturation: 1.44,
+    contrast: 1.22,
+    brightness: 0.95,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: 12,
+    fade: 0.04,
+    shadowTint: 'rgba(28, 14, 64, 0.22)',
+    shadowBlend: 'multiply',
+    tintColor: 'rgba(192, 62, 168, 0.12)',
+    tintBlend: 'overlay',
+    grain: 18,
+    vignette: 38,
+    lightLeak: 18,
+    lightLeakColor: ['rgba(244, 63, 94, 0.34)', 'rgba(6, 182, 212, 0.2)'],
+  },
+  {
+    id: 'moody-dark',
+    code: '19',
+    name: 'Moody Dark Cinema',
+    category: 'cinematic',
+    subtitle: 'Tông tối sâu trầm lắng, tương phản điện ảnh hiện đại',
+    swatch: ['#27272A', '#3F3F46', '#78716C'],
+    saturation: 0.78,
+    contrast: 1.22,
+    brightness: 0.9,
+    sepia: 0.08,
+    grayscale: 0,
+    hueRotate: 0,
+    fade: 0.07,
+    shadowTint: 'rgba(14, 18, 26, 0.22)',
+    shadowBlend: 'multiply',
+    grain: 18,
+    vignette: 42,
+    lightLeak: 0,
+  },
+  {
+    id: 'hongkong-cinema',
+    code: '20',
+    name: 'Điện Ảnh Hồng Kông',
+    category: 'cinematic',
+    subtitle: 'Xanh lục bảo & hổ phách kiểu phim Vương Gia Vệ',
+    swatch: ['#047857', '#D97706', '#991B1B'],
+    saturation: 1.2,
+    contrast: 1.18,
+    brightness: 0.95,
+    sepia: 0.14,
+    grayscale: 0,
+    hueRotate: 14,
+    fade: 0.1,
+    tintColor: 'rgba(18, 132, 92, 0.18)',
+    tintBlend: 'soft-light',
+    grain: 28,
+    vignette: 36,
+    lightLeak: 18,
+    lightLeakColor: ['rgba(220, 68, 42, 0.34)', 'rgba(245, 180, 48, 0.16)'],
+  },
+  {
+    id: 'urban-asphalt',
+    code: '21',
+    name: 'Đường Phố Xe Cộ',
+    category: 'cinematic',
+    subtitle: 'Sắc kim loại lạnh, tương phản mạnh quay xe & phố',
+    swatch: ['#475569', '#0284C7', '#E11D48'],
+    saturation: 1.1,
+    contrast: 1.26,
+    brightness: 0.97,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: -2,
+    fade: 0.03,
+    shadowTint: 'rgba(18, 28, 42, 0.18)',
+    shadowBlend: 'multiply',
+    grain: 12,
+    vignette: 30,
+    lightLeak: 0,
+  },
+  {
+    id: 'cinema-noir',
+    code: '22',
+    name: 'Trắng Đen Noir',
+    category: 'cinematic',
+    subtitle: 'Đen sâu điện ảnh, vùng sáng sắc kịch tính',
+    swatch: ['#FAFAFA', '#52525B', '#09090B'],
+    saturation: 0,
+    contrast: 1.4,
+    brightness: 0.95,
+    sepia: 0,
+    grayscale: 1,
+    hueRotate: 0,
+    fade: 0.02,
+    grain: 20,
+    vignette: 46,
+    lightLeak: 0,
+  },
+
+  // =========================================================================
+  // GÓI 4: THIÊN NHIÊN — HOÀNG HÔN, BÌNH MINH, BIỂN, RỪNG, VLOG
+  // =========================================================================
+  {
+    id: 'fiery-sunset',
+    code: '23',
+    name: 'Hoàng Hôn Rực Lửa',
+    category: 'nature',
+    subtitle: 'Cam đỏ hoàng hôn bùng nổ, ánh chiều vàng rực',
+    swatch: ['#EF4444', '#F97316', '#FACC15'],
+    saturation: 1.48,
+    contrast: 1.14,
+    brightness: 1.02,
+    sepia: 0.18,
+    grayscale: 0,
+    hueRotate: -8,
+    fade: 0.04,
+    highlightTint: 'rgba(255, 128, 56, 0.18)',
+    highlightBlend: 'soft-light',
+    grain: 8,
+    vignette: 20,
+    lightLeak: 20,
+    lightLeakColor: ['rgba(255, 102, 36, 0.36)', 'rgba(255, 198, 72, 0.16)'],
+  },
+  {
+    id: 'soft-sunrise',
+    code: '24',
+    name: 'Bình Minh Dịu Nhẹ',
+    category: 'nature',
+    subtitle: 'Ánh hồng đào bình minh nhẹ nhàng, trong trẻo',
+    swatch: ['#FDA4AF', '#FDE68A', '#93C5FD'],
+    saturation: 1.18,
+    contrast: 1.02,
+    brightness: 1.07,
+    sepia: 0.1,
+    grayscale: 0,
+    hueRotate: -6,
+    fade: 0.09,
+    highlightTint: 'rgba(255, 192, 206, 0.16)',
+    highlightBlend: 'screen',
+    grain: 6,
+    vignette: 12,
+    lightLeak: 10,
+    lightLeakColor: ['rgba(255, 172, 186, 0.26)', 'rgba(255, 224, 152, 0.12)'],
+  },
+  {
+    id: 'tropical-ocean',
+    code: '25',
+    name: 'Biển Xanh Nhiệt Đới',
+    category: 'nature',
+    subtitle: 'Nước biển xanh ngọc bích, bầu trời trong vắt',
+    swatch: ['#0284C7', '#06B6D4', '#FDE047'],
+    saturation: 1.46,
+    contrast: 1.12,
+    brightness: 1.04,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: 4,
+    fade: 0,
+    tintColor: 'rgba(14, 165, 233, 0.11)',
+    tintBlend: 'soft-light',
+    grain: 0,
+    vignette: 12,
+    lightLeak: 0,
+  },
+  {
+    id: 'dalat-pine',
+    code: '26',
+    name: 'Rừng Thông Đà Lạt',
+    category: 'nature',
+    subtitle: 'Xanh thông trầm mờ sương, chất lãng mạn cao nguyên',
+    swatch: ['#15803D', '#0F766E', '#334155'],
+    saturation: 0.96,
+    contrast: 1.12,
+    brightness: 0.97,
+    sepia: 0.08,
+    grayscale: 0,
+    hueRotate: 10,
+    fade: 0.11,
+    shadowTint: 'rgba(16, 48, 38, 0.18)',
+    shadowBlend: 'multiply',
+    grain: 16,
+    vignette: 26,
+    lightLeak: 0,
+  },
+  {
+    id: 'autumn-copper',
+    code: '27',
+    name: 'Chiều Nắng Mùa Thu',
+    category: 'nature',
+    subtitle: 'Tông lá vàng cam đất, ấm áp giàu cảm xúc',
+    swatch: ['#C2410C', '#D97706', '#713F12'],
+    saturation: 1.24,
+    contrast: 1.1,
+    brightness: 1.01,
+    sepia: 0.28,
+    grayscale: 0,
+    hueRotate: -10,
+    fade: 0.06,
+    tintColor: 'rgba(218, 122, 42, 0.16)',
+    tintBlend: 'soft-light',
+    grain: 14,
+    vignette: 22,
+    lightLeak: 12,
+    lightLeakColor: ['rgba(234, 114, 42, 0.3)', 'rgba(250, 198, 92, 0.12)'],
+  },
+  {
+    id: 'vlog-radiant',
+    code: '28',
+    name: 'Vlog Rạng Rỡ',
+    category: 'nature',
+    subtitle: 'Sáng mịn, da tươi hồng cho quay vlog hằng ngày',
+    swatch: ['#FDE68A', '#FB7185', '#38BDF8'],
+    saturation: 1.22,
+    contrast: 1.04,
+    brightness: 1.07,
+    sepia: 0.05,
+    grayscale: 0,
+    hueRotate: -2,
+    fade: 0.04,
+    highlightTint: 'rgba(255, 236, 224, 0.1)',
+    highlightBlend: 'screen',
+    grain: 0,
+    vignette: 8,
+    lightLeak: 0,
+  },
+  {
+    id: 'vivid-hdr',
+    code: '29',
+    name: 'Rực Rỡ HDR',
+    category: 'nature',
+    subtitle: 'Dải màu cực rộng, tương phản sâu nổi khối mạnh',
+    swatch: ['#EF4444', '#F59E0B', '#06B6D4'],
+    saturation: 1.62,
+    contrast: 1.22,
+    brightness: 1.04,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: 0,
+    fade: 0,
+    highlightTint: 'rgba(255, 250, 240, 0.08)',
+    highlightBlend: 'screen',
+    shadowTint: 'rgba(10, 22, 42, 0.1)',
+    shadowBlend: 'multiply',
+    grain: 0,
+    vignette: 14,
+    lightLeak: 0,
+  },
+  {
     id: 'lomo-lca',
-    name: 'Lomo LC-A',
-    filmCode: 'CROSS PRO',
-    description: 'Màu chéo rực cá tính, viền tối đậm',
+    code: '30',
+    name: 'Lomo LC-A Cross',
+    category: 'nature',
+    subtitle: 'Màu chéo cá tính, viền tối ống kính đậm nghệ thuật',
     swatch: ['#EC4899', '#8B5CF6', '#14B8A6'],
-    saturation: 1.34,
+    saturation: 1.38,
     contrast: 1.24,
     brightness: 1.0,
     sepia: 0.14,
     grayscale: 0,
     hueRotate: 10,
     fade: 0.06,
-    tintColor: 'rgba(180, 72, 134, 0.13)',
+    tintColor: 'rgba(180, 72, 134, 0.14)',
     tintBlend: 'overlay',
-    grain: 34,
-    vignette: 62,
-    lightLeak: 22,
-    lightLeakColor: ['rgba(244, 63, 94, 0.36)', 'rgba(250, 204, 21, 0.16)'],
+    grain: 30,
+    vignette: 58,
+    lightLeak: 20,
+    lightLeakColor: ['rgba(244, 63, 94, 0.34)', 'rgba(250, 204, 21, 0.16)'],
   },
 ];
 
 export const ASPECT_RATIOS: { id: AspectRatioId; label: string; ratio: number }[] = [
   { id: 'native', label: 'Gốc', ratio: 0 },
-  { id: '4:3', label: '4:3', ratio: 4 / 3 },
   { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: '4:3', label: '4:3', ratio: 4 / 3 },
   { id: '3:4', label: '3:4', ratio: 3 / 4 },
   { id: '1:1', label: '1:1', ratio: 1 },
 ];
 
-export function getColorModeById(id: ColorModeId): ColorModePreset {
-  return COLOR_MODES.find((m) => m.id === id) ?? COLOR_MODES[0];
-}
-
-export function getVintageFilterById(id: VintageFilterId): VintageFilterPreset {
-  return VINTAGE_FILTERS.find((f) => f.id === id) ?? VINTAGE_FILTERS[0];
+export function getLutById(id: string): LutPreset {
+  return LUT_PRESETS.find((l) => l.id === id) ?? LUT_PRESETS[0];
 }
 
 export function getCanvasDimensions(
@@ -276,7 +699,6 @@ export function getCanvasDimensions(
   sourceHeight = 0,
   maxEdge = 2560
 ): { width: number; height: number } {
-  // When live camera or photo source dimensions are available, match the device's native sensor resolution
   if (sourceWidth > 0 && sourceHeight > 0) {
     let targetW = sourceWidth;
     let targetH = sourceHeight;
@@ -295,7 +717,6 @@ export function getCanvasDimensions(
       }
     }
 
-    // Clamp only if sensor exceeds maxEdge while preserving exact aspect ratio
     const longest = Math.max(targetW, targetH);
     if (longest > maxEdge) {
       const scale = maxEdge / longest;
@@ -303,13 +724,11 @@ export function getCanvasDimensions(
       targetH = Math.round(targetH * scale);
     }
 
-    // Ensure even pixel dimensions for crisp video encoding (VP9/H.264)
     targetW = Math.max(2, targetW - (targetW % 2));
     targetH = Math.max(2, targetH - (targetH % 2));
     return { width: targetW, height: targetH };
   }
 
-  // High-resolution fallback before stream metadata arrives
   switch (aspectRatio) {
     case '16:9':
       return { width: 1920, height: 1080 };
@@ -325,7 +744,7 @@ export function getCanvasDimensions(
   }
 }
 
-// Fast cached procedural film grain pattern tile (256x256)
+// Cached procedural film grain tiles (fast zero-lag analog texture)
 let cachedGrainTiles: HTMLCanvasElement[] | null = null;
 
 function getGrainTiles(): HTMLCanvasElement[] {
@@ -354,6 +773,44 @@ function getGrainTiles(): HTMLCanvasElement[] {
   return tiles;
 }
 
+// Lightweight offscreen histogram sampler (64x36 = 2304 pixels -> <0.3ms!)
+let histCanvas: HTMLCanvasElement | null = null;
+let histCtx: CanvasRenderingContext2D | null = null;
+
+export function sampleCanvasHistogram(sourceCanvas: HTMLCanvasElement): HistogramData | null {
+  if (sourceCanvas.width === 0 || sourceCanvas.height === 0) return null;
+  if (!histCanvas) {
+    histCanvas = document.createElement('canvas');
+    histCanvas.width = 64;
+    histCanvas.height = 36;
+    histCtx = histCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!histCtx) return null;
+
+  histCtx.drawImage(sourceCanvas, 0, 0, 64, 36);
+  const data = histCtx.getImageData(0, 0, 64, 36).data;
+
+  const bins = 48;
+  const r = new Uint16Array(bins);
+  const g = new Uint16Array(bins);
+  const b = new Uint16Array(bins);
+  let maxVal = 1;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const ri = (data[i] * (bins - 1)) >> 8;
+    const gi = (data[i + 1] * (bins - 1)) >> 8;
+    const bi = (data[i + 2] * (bins - 1)) >> 8;
+    r[ri]++;
+    g[gi]++;
+    b[bi]++;
+    if (r[ri] > maxVal) maxVal = r[ri];
+    if (g[gi] > maxVal) maxVal = g[gi];
+    if (b[bi] > maxVal) maxVal = b[bi];
+  }
+
+  return { r, g, b, maxVal };
+}
+
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
   source: HTMLVideoElement | HTMLImageElement | ImageBitmap;
@@ -363,8 +820,8 @@ export interface RenderFrameParams {
   canvasHeight: number;
   mirror: boolean;
   zoom: number;
-  colorMode: ColorModePreset;
-  vintageFilter: VintageFilterPreset;
+  lut: LutPreset;
+  lutEnabled: boolean;
   adjustments: ManualAdjustments;
   bypassEffects: boolean;
   timestampMs: number;
@@ -386,8 +843,8 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     canvasHeight,
     mirror,
     zoom,
-    colorMode,
-    vintageFilter,
+    lut,
+    lutEnabled,
     adjustments,
     bypassEffects,
     timestampMs,
@@ -402,12 +859,10 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
   ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
-  // Subtle Ken Burns gentle drift when rendering still sample scenes (makes sample videos feel alive)
   const motionZoom = animateMotion ? 1.04 + Math.sin(timestampMs * 0.00055) * 0.025 : 1;
   const eisOverscan = stabilizeOffset ? Math.max(1, stabilizeOffset.overscan) : 1;
   const effectiveZoom = Math.max(1, zoom * motionZoom * eisOverscan);
 
-  // Center-crop source to match target canvas aspect ratio
   const targetRatio = canvasWidth / canvasHeight;
   const sourceRatio = sourceWidth / sourceHeight;
 
@@ -442,32 +897,39 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
   const sx = Math.max(0, Math.min(sourceWidth - cropW, (sourceWidth - cropW) / 2 + panX));
   const sy = Math.max(0, Math.min(sourceHeight - cropH, (sourceHeight - cropH) / 2 + panY));
 
-  const intensity = bypassEffects ? 0 : adjustments.filterIntensity / 100;
+  const activeLutIntensity = bypassEffects || !lutEnabled ? 0 : adjustments.lutIntensity / 100;
 
-  // Build composite Canvas 2D filter
+  // Map ISO (50..1600, neutral 400) to smooth exposure brightness multiplier (0.70..1.42)
+  const isoBrightness = bypassEffects
+    ? 1
+    : Math.max(0.65, Math.min(1.48, 1 + Math.log2(adjustments.iso / 400) * 0.18));
+
+  // Map White Balance Kelvin (2800K..8500K, neutral 5600K) to warmth (-50..+50)
+  const wbDelta = bypassEffects ? 0 : (adjustments.wbKelvin - 5600) / 58;
+
   if (!bypassEffects) {
-    const vfSat = lerp(1, vintageFilter.saturation, intensity);
-    const vfCon = lerp(1, vintageFilter.contrast, intensity);
-    const vfBri = lerp(1, vintageFilter.brightness, intensity);
-    const vfSepia = lerp(0, vintageFilter.sepia, intensity);
-    const vfGray = lerp(0, vintageFilter.grayscale, intensity);
-    const vfHue = lerp(0, vintageFilter.hueRotate, intensity);
+    const lutSat = lerp(1, lut.saturation, activeLutIntensity);
+    const lutCon = lerp(1, lut.contrast, activeLutIntensity);
+    const lutBri = lerp(1, lut.brightness, activeLutIntensity);
+    const lutSepia = lerp(0, lut.sepia, activeLutIntensity);
+    const lutGray = lerp(0, lut.grayscale, activeLutIntensity);
+    const lutHue = lerp(0, lut.hueRotate, activeLutIntensity);
 
-    const sat = Math.max(0, colorMode.saturation * vfSat * (adjustments.saturation / 100));
-    const con = Math.max(0.4, colorMode.contrast * vfCon * (adjustments.contrast / 100));
-    const bri = Math.max(0.4, colorMode.brightness * vfBri * (adjustments.brightness / 100));
-    const totalWarmth = colorMode.warmth + adjustments.warmth;
-    const warmthSepia = totalWarmth > 0 ? Math.min(0.45, totalWarmth * 0.0045) : 0;
-    const totalSepia = Math.min(1, vfSepia + warmthSepia);
-    const warmthHue = totalWarmth < 0 ? totalWarmth * 0.35 : -totalWarmth * 0.12;
-    const totalHue = vfHue + warmthHue;
+    const sat = Math.max(0, lutSat * (adjustments.saturation / 100));
+    const con = Math.max(0.4, lutCon * (adjustments.contrast / 100));
+    const bri = Math.max(0.4, lutBri * isoBrightness);
+    const wbSepia = wbDelta > 0 ? Math.min(0.4, wbDelta * 0.0045) : 0;
+    const totalSepia = Math.min(1, lutSepia + wbSepia);
+    const wbHue = wbDelta < 0 ? wbDelta * 0.32 : -wbDelta * 0.1;
+    const tintHue = adjustments.tint * 0.35;
+    const totalHue = lutHue + wbHue + tintHue;
 
     ctx.filter = [
       `brightness(${bri.toFixed(3)})`,
       `contrast(${con.toFixed(3)})`,
       `saturate(${sat.toFixed(3)})`,
       totalSepia > 0.005 ? `sepia(${totalSepia.toFixed(3)})` : '',
-      vfGray > 0.005 ? `grayscale(${vfGray.toFixed(3)})` : '',
+      lutGray > 0.005 ? `grayscale(${lutGray.toFixed(3)})` : '',
       Math.abs(totalHue) > 0.2 ? `hue-rotate(${totalHue.toFixed(1)}deg)` : '',
     ]
       .filter(Boolean)
@@ -476,7 +938,6 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     ctx.filter = 'none';
   }
 
-  // Draw source with optional horizontal mirror
   ctx.save();
   if (mirror) {
     ctx.translate(canvasWidth, 0);
@@ -485,69 +946,82 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
   ctx.drawImage(source, sx, sy, cropW, cropH, 0, 0, canvasWidth, canvasHeight);
   ctx.restore();
 
-  // Reset filter before tonal overlays
   ctx.filter = 'none';
 
   if (!bypassEffects) {
-    // 1. Color mode shadow & highlight tonal casts
-    if (colorMode.highlightTint) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = colorMode.highlightTint;
-      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-      ctx.restore();
-    }
-    if (colorMode.shadowTint) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = colorMode.shadowTint;
-      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-      ctx.restore();
-    }
-
-    // 2. Warmth/Coolness color temperature wash
-    const totalWarmth = colorMode.warmth + adjustments.warmth;
-    if (Math.abs(totalWarmth) > 2) {
+    // 1. Kelvin White Balance temperature shift
+    if (Math.abs(wbDelta) > 2) {
       ctx.save();
       ctx.globalCompositeOperation = 'soft-light';
-      if (totalWarmth > 0) {
-        ctx.fillStyle = `rgba(255, 166, 68, ${Math.min(0.28, totalWarmth * 0.0045)})`;
+      if (wbDelta > 0) {
+        ctx.fillStyle = `rgba(255, 166, 68, ${Math.min(0.28, wbDelta * 0.0045)})`;
       } else {
-        ctx.fillStyle = `rgba(72, 148, 255, ${Math.min(0.28, Math.abs(totalWarmth) * 0.0045)})`;
+        ctx.fillStyle = `rgba(64, 146, 255, ${Math.min(0.28, Math.abs(wbDelta) * 0.0045)})`;
       }
       ctx.fillRect(0, 0, canvasWidth, canvasHeight);
       ctx.restore();
     }
 
-    // 3. Vintage film lifted blacks (fade) & color wash
-    if (vintageFilter.id !== 'none' && intensity > 0.01) {
-      if (vintageFilter.fade > 0) {
+    // 2. Green-Magenta Tint compensation
+    if (Math.abs(adjustments.tint) > 2) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'soft-light';
+      if (adjustments.tint > 0) {
+        ctx.fillStyle = `rgba(232, 74, 168, ${Math.min(0.2, adjustments.tint * 0.0032)})`;
+      } else {
+        ctx.fillStyle = `rgba(48, 212, 128, ${Math.min(0.2, Math.abs(adjustments.tint) * 0.0032)})`;
+      }
+      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+      ctx.restore();
+    }
+
+    // 3. Cinema LUT 3-way Shadow / Highlight / Midtone grading
+    if (activeLutIntensity > 0.01) {
+      if (lut.shadowTint) {
+        ctx.save();
+        ctx.globalCompositeOperation = lut.shadowBlend ?? 'multiply';
+        ctx.globalAlpha = activeLutIntensity;
+        ctx.fillStyle = lut.shadowTint;
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        ctx.restore();
+      }
+
+      if (lut.highlightTint) {
+        ctx.save();
+        ctx.globalCompositeOperation = lut.highlightBlend ?? 'screen';
+        ctx.globalAlpha = activeLutIntensity;
+        ctx.fillStyle = lut.highlightTint;
+        ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+        ctx.restore();
+      }
+
+      if (lut.fade > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'lighten';
-        const fadeVal = Math.round(28 + vintageFilter.fade * 140);
+        const fadeVal = Math.round(28 + lut.fade * 140);
         ctx.fillStyle = `rgba(${fadeVal}, ${Math.max(0, fadeVal - 4)}, ${Math.max(0, fadeVal - 10)}, ${(
-          vintageFilter.fade * intensity
+          lut.fade * activeLutIntensity
         ).toFixed(3)})`;
         ctx.fillRect(0, 0, canvasWidth, canvasHeight);
         ctx.restore();
       }
 
-      if (vintageFilter.tintColor !== 'rgba(0,0,0,0)') {
+      if (lut.tintColor) {
         ctx.save();
-        ctx.globalCompositeOperation = vintageFilter.tintBlend;
-        ctx.globalAlpha = intensity;
-        ctx.fillStyle = vintageFilter.tintColor;
+        ctx.globalCompositeOperation = lut.tintBlend ?? 'soft-light';
+        ctx.globalAlpha = activeLutIntensity;
+        ctx.fillStyle = lut.tintColor;
         ctx.fillRect(0, 0, canvasWidth, canvasHeight);
         ctx.restore();
       }
     }
 
-    // 4. Vintage light leak bloom
-    const totalLightLeak = Math.min(100, vintageFilter.lightLeak * intensity + adjustments.lightLeak);
+    // 4. Organic Light Leak
+    const totalLightLeak = Math.min(100, lut.lightLeak * activeLutIntensity + adjustments.lightLeak);
     if (totalLightLeak > 1) {
       const leakAlpha = totalLightLeak / 100;
-      const [c1, c2] = vintageFilter.lightLeakColor ?? [
-        'rgba(255, 114, 42, 0.42)',
+      const [c1, c2] = lut.lightLeakColor ?? [
+        'rgba(255, 114, 42, 0.4)',
         'rgba(255, 198, 92, 0.16)',
       ];
       ctx.save();
@@ -568,24 +1042,11 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
       grad1.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = grad1;
       ctx.fillRect(0, 0, canvasWidth, canvasHeight);
-
-      const grad2 = ctx.createRadialGradient(
-        canvasWidth * 0.96,
-        canvasHeight * 0.85,
-        canvasWidth * 0.01,
-        canvasWidth * 0.92,
-        canvasHeight * 0.8,
-        canvasWidth * 0.36
-      );
-      grad2.addColorStop(0, c2);
-      grad2.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad2;
-      ctx.fillRect(0, 0, canvasWidth, canvasHeight);
       ctx.restore();
     }
 
-    // 5. Film grain overlay (animated across cached noise tiles)
-    const totalGrain = Math.min(100, vintageFilter.grain * intensity + adjustments.grain);
+    // 5. Film Grain
+    const totalGrain = Math.min(100, lut.grain * activeLutIntensity + adjustments.grain);
     if (totalGrain > 1) {
       const tiles = getGrainTiles();
       const tileIdx = Math.floor(timestampMs / 85) % tiles.length;
@@ -593,7 +1054,7 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
       if (pattern) {
         ctx.save();
         ctx.globalCompositeOperation = 'overlay';
-        ctx.globalAlpha = Math.min(0.85, (totalGrain / 100) * 0.72);
+        ctx.globalAlpha = Math.min(0.82, (totalGrain / 100) * 0.68);
         const jitterX = (timestampMs * 0.17) % 120;
         const jitterY = (timestampMs * 0.23) % 120;
         ctx.translate(-jitterX, -jitterY);
@@ -604,7 +1065,7 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     }
 
     // 6. Optical Vignette
-    const totalVignette = Math.min(100, vintageFilter.vignette * intensity + adjustments.vignette);
+    const totalVignette = Math.min(100, lut.vignette * activeLutIntensity + adjustments.vignette);
     if (totalVignette > 1) {
       const vigStrength = (totalVignette / 100) * 0.78;
       const cx = canvasWidth / 2;
@@ -620,7 +1081,7 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
       ctx.restore();
     }
 
-    // 7. Authentic Quartz Film Date Stamp ('26 12 12)
+    // 7. Classic Quartz Date Stamp
     if (adjustments.dateStamp) {
       const now = new Date();
       const yy = String(now.getFullYear()).slice(-2);
