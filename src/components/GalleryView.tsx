@@ -300,7 +300,9 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 mt-1 font-mono tabular-nums">
                         <span>{item.type === 'video' ? 'Video' : 'Ảnh'}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{item.aspectRatio}</span>
+                        <span>
+                          {item.width}×{item.height}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>{formatFileSize(item.size)}</span>
                       </div>

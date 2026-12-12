@@ -1,6 +1,6 @@
 export type CaptureMode = 'photo' | 'video';
 
-export type AspectRatioId = '16:9' | '4:3' | '1:1' | '3:4';
+export type AspectRatioId = 'native' | '16:9' | '4:3' | '1:1' | '3:4';
 
 export type TimerOption = 0 | 3 | 10;
 

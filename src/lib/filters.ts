@@ -255,10 +255,11 @@ export const VINTAGE_FILTERS: VintageFilterPreset[] = [
 ];
 
 export const ASPECT_RATIOS: { id: AspectRatioId; label: string; ratio: number }[] = [
-  { id: '16:9', label: '16:9', ratio: 16 / 9 },
+  { id: 'native', label: 'Gốc', ratio: 0 },
   { id: '4:3', label: '4:3', ratio: 4 / 3 },
-  { id: '1:1', label: '1:1', ratio: 1 },
+  { id: '16:9', label: '16:9', ratio: 16 / 9 },
   { id: '3:4', label: '3:4', ratio: 3 / 4 },
+  { id: '1:1', label: '1:1', ratio: 1 },
 ];
 
 export function getColorModeById(id: ColorModeId): ColorModePreset {
@@ -269,16 +270,58 @@ export function getVintageFilterById(id: VintageFilterId): VintageFilterPreset {
   return VINTAGE_FILTERS.find((f) => f.id === id) ?? VINTAGE_FILTERS[0];
 }
 
-export function getCanvasDimensions(aspectRatio: AspectRatioId): { width: number; height: number } {
+export function getCanvasDimensions(
+  aspectRatio: AspectRatioId,
+  sourceWidth = 0,
+  sourceHeight = 0,
+  maxEdge = 2560
+): { width: number; height: number } {
+  // When live camera or photo source dimensions are available, match the device's native sensor resolution
+  if (sourceWidth > 0 && sourceHeight > 0) {
+    let targetW = sourceWidth;
+    let targetH = sourceHeight;
+
+    if (aspectRatio !== 'native') {
+      const preset = ASPECT_RATIOS.find((r) => r.id === aspectRatio);
+      const targetRatio = preset?.ratio || sourceWidth / sourceHeight;
+      const sourceRatio = sourceWidth / sourceHeight;
+
+      if (sourceRatio > targetRatio) {
+        targetH = sourceHeight;
+        targetW = Math.round(sourceHeight * targetRatio);
+      } else {
+        targetW = sourceWidth;
+        targetH = Math.round(sourceWidth / targetRatio);
+      }
+    }
+
+    // Clamp only if sensor exceeds maxEdge while preserving exact aspect ratio
+    const longest = Math.max(targetW, targetH);
+    if (longest > maxEdge) {
+      const scale = maxEdge / longest;
+      targetW = Math.round(targetW * scale);
+      targetH = Math.round(targetH * scale);
+    }
+
+    // Ensure even pixel dimensions for crisp video encoding (VP9/H.264)
+    targetW = Math.max(2, targetW - (targetW % 2));
+    targetH = Math.max(2, targetH - (targetH % 2));
+    return { width: targetW, height: targetH };
+  }
+
+  // High-resolution fallback before stream metadata arrives
   switch (aspectRatio) {
     case '16:9':
-      return { width: 1280, height: 720 };
+      return { width: 1920, height: 1080 };
     case '4:3':
-      return { width: 1200, height: 900 };
+      return { width: 1920, height: 1440 };
     case '1:1':
-      return { width: 1080, height: 1080 };
+      return { width: 1440, height: 1440 };
     case '3:4':
-      return { width: 900, height: 1200 };
+      return { width: 1440, height: 1920 };
+    case 'native':
+    default:
+      return { width: 1920, height: 1080 };
   }
 }
 
@@ -313,7 +356,7 @@ function getGrainTiles(): HTMLCanvasElement[] {
 
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
-  source: HTMLVideoElement | HTMLImageElement;
+  source: HTMLVideoElement | HTMLImageElement | ImageBitmap;
   sourceWidth: number;
   sourceHeight: number;
   canvasWidth: number;
@@ -353,6 +396,8 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
   if (sourceWidth === 0 || sourceHeight === 0) return;
 
   ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
   // Subtle Ken Burns gentle drift when rendering still sample scenes (makes sample videos feel alive)
