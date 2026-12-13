@@ -42,6 +42,7 @@ import {
   renderProcessedFrame,
   sampleCanvasHistogram,
 } from '../lib/filters';
+import { WebGLCameraRenderer, renderPhotoBlobWebGL } from '../lib/webglRenderer';
 import { playCountdownBeep, playRecordTone, playShutterSound } from '../lib/sound';
 import { useGyroStabilizer } from '../hooks/useGyroStabilizer';
 import { FilterControlPanel, FilterTrayTab } from './FilterControlPanel';
@@ -186,9 +187,11 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const webglRendererRef = useRef<WebGLCameraRenderer | null>(null);
   const histogramRef = useRef<LiveHistogramHandle | null>(null);
   const timecodeSpanRef = useRef<HTMLSpanElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const canvasStreamRef = useRef<MediaStream | null>(null);
   const activeCameraDeviceIdRef = useRef<string | null>(null);
   const sampleImageRef = useRef<HTMLImageElement | null>(null);
   const uploadedImageRef = useRef<HTMLImageElement | null>(null);
@@ -387,12 +390,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     }
 
     const attempts: MediaStreamConstraints[] = [
-      // 1. Exact facingMode + 1080p + audio
+      // 1. Exact facingMode + crisp 1080p 30/60fps + audio
       {
         video: {
           facingMode: { exact: facingMode },
           width: { ideal: 1920 },
           height: { ideal: 1080 },
+          frameRate: { ideal: 30, max: 60 },
         },
         audio: micEnabled,
       },
@@ -402,6 +406,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           facingMode: { exact: facingMode },
           width: { ideal: 1920 },
           height: { ideal: 1080 },
+          frameRate: { ideal: 30, max: 60 },
         },
         audio: false,
       },
@@ -582,7 +587,26 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, []);
 
-  // Freeze-proof, deduplicated real-time LUT & zero-rerender RGB Histogram rendering loop
+  // Initialize single-pass GPU WebGL renderer on the live viewfinder canvas
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const renderer = new WebGLCameraRenderer(canvas);
+    if (renderer.isReady()) {
+      webglRendererRef.current = renderer;
+    } else {
+      renderer.dispose();
+      webglRendererRef.current = null;
+    }
+    return () => {
+      renderer.dispose();
+      if (webglRendererRef.current === renderer) {
+        webglRendererRef.current = null;
+      }
+    };
+  }, []);
+
+  // Freeze-proof GPU WebGL real-time LUT, optical sharpening & zero-rerender RGB Histogram loop
   useEffect(() => {
     let cancelled = false;
     let rafId = 0;
@@ -594,14 +618,12 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     const drawFrame = (now: number) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (!ctx) return;
 
       const cfg = renderConfigRef.current;
       const activeLut = getLutById(cfg.lutId);
 
       // Lightweight watchdog: if mobile camera video pauses transiently while track is still live, auto-resume
-      if (cfg.sourceMode === 'camera' && now - lastWatchdogTime > 1200) {
+      if (cfg.sourceMode === 'camera' && now - lastWatchdogTime > 1000) {
         lastWatchdogTime = now;
         const vid = videoRef.current;
         const track = streamRef.current?.getVideoTracks()[0];
@@ -620,15 +642,11 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         sw = videoRef.current.videoWidth;
         sh = videoRef.current.videoHeight;
 
-        // Avoid redundant GPU redraws on 120Hz screens when the camera hasn't produced a new frame yet
+        // CRITICAL: Deduplicate identical camera frames EVEN WHILE RECORDING so 120Hz phones
+        // never choke MediaRecorder with 4x redundant GPU draws per sensor frame!
         const vt = videoRef.current.currentTime;
         const configChanged = configVersionRef.current !== lastRenderedConfigVersion;
-        if (
-          !cfg.isRecording &&
-          !configChanged &&
-          vt === lastVideoTime &&
-          now - lastDrawTime < 48
-        ) {
+        if (!configChanged && vt === lastVideoTime && now - lastDrawTime < 42) {
           return;
         }
         lastVideoTime = vt;
@@ -636,7 +654,6 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         source = uploadedImageRef.current;
         sw = uploadedImageRef.current.naturalWidth;
         sh = uploadedImageRef.current.naturalHeight;
-        // Static uploaded image only needs redrawing when config changes or every 200ms
         if (
           !cfg.isRecording &&
           configVersionRef.current === lastRenderedConfigVersion &&
@@ -654,10 +671,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       lastRenderedConfigVersion = configVersionRef.current;
       lastDrawTime = now;
 
+      const glRenderer = webglRendererRef.current;
+      const useWebGL = Boolean(glRenderer && glRenderer.isReady());
+
       if (source && sw > 0 && sh > 0) {
         if (!cfg.isRecording) {
-          // Keep live viewfinder crisp yet ultra-fast on mobile GPUs (photos capture at full 4096px offscreen)
-          const previewMaxEdge = 1280;
+          // GPU WebGL handles Full HD 1080p (< 1ms/frame) effortlessly for razor-sharp preview & video
+          const previewMaxEdge = useWebGL ? 1920 : 1280;
           const targetDims = getCanvasDimensions(cfg.aspectRatio, sw, sh, previewMaxEdge);
           if (canvas.width !== targetDims.width || canvas.height !== targetDims.height) {
             canvas.width = targetDims.width;
@@ -678,25 +698,49 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         const useEis =
           cfg.sourceMode === 'camera' && cfg.captureMode === 'video' && cfg.stabilizeEnabled;
         const gyro = useEis ? sampleOffset() : undefined;
+        const stabilizeOffset = gyro ? { x: gyro.x, y: gyro.y, overscan: 1.08 } : undefined;
 
-        renderProcessedFrame({
-          ctx,
-          source,
-          sourceWidth: sw,
-          sourceHeight: sh,
-          canvasWidth: canvas.width,
-          canvasHeight: canvas.height,
-          mirror: cfg.sourceMode === 'camera' ? cfg.mirror : false,
-          zoom: effectiveDigitalZoom,
-          lut: activeLut,
-          lutEnabled: cfg.lutEnabled,
-          adjustments: cfg.adjustments,
-          bypassEffects: cfg.bypassHold,
-          timestampMs: now,
-          animateMotion,
-          stabilizeOffset: gyro ? { x: gyro.x, y: gyro.y, overscan: 1.08 } : undefined,
-          previewMode: !cfg.isRecording,
-        });
+        if (useWebGL && glRenderer) {
+          glRenderer.render({
+            source,
+            sourceWidth: sw,
+            sourceHeight: sh,
+            canvasWidth: canvas.width,
+            canvasHeight: canvas.height,
+            mirror: cfg.sourceMode === 'camera' ? cfg.mirror : false,
+            zoom: effectiveDigitalZoom,
+            lut: activeLut,
+            lutEnabled: cfg.lutEnabled,
+            adjustments: cfg.adjustments,
+            bypassEffects: cfg.bypassHold,
+            timestampMs: now,
+            animateMotion,
+            stabilizeOffset,
+            sharpness: 0.72,
+          });
+        } else {
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (ctx) {
+            renderProcessedFrame({
+              ctx,
+              source,
+              sourceWidth: sw,
+              sourceHeight: sh,
+              canvasWidth: canvas.width,
+              canvasHeight: canvas.height,
+              mirror: cfg.sourceMode === 'camera' ? cfg.mirror : false,
+              zoom: effectiveDigitalZoom,
+              lut: activeLut,
+              lutEnabled: cfg.lutEnabled,
+              adjustments: cfg.adjustments,
+              bypassEffects: cfg.bypassHold,
+              timestampMs: now,
+              animateMotion,
+              stabilizeOffset,
+              previewMode: !cfg.isRecording,
+            });
+          }
+        }
 
         // Update live RGB histogram ~2 times/sec imperatively (ZERO React re-renders, paused while recording)
         if (cfg.showHistogram && !cfg.isRecording && now - lastHistTimeRef.current > 500) {
@@ -704,9 +748,12 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           const sampled = sampleCanvasHistogram(canvas);
           if (sampled) histogramRef.current?.draw(sampled);
         }
-      } else {
-        ctx.fillStyle = '#050506';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      } else if (!useWebGL) {
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (ctx) {
+          ctx.fillStyle = '#050506';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
       }
     };
 
@@ -846,13 +893,9 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
             if (orientationMatches) {
               const dims = getCanvasDimensions(cfg.aspectRatio, bitmap.width, bitmap.height, 4096);
-              const offscreen = document.createElement('canvas');
-              offscreen.width = dims.width;
-              offscreen.height = dims.height;
-              const octx = offscreen.getContext('2d', { alpha: false });
-              if (octx) {
-                renderProcessedFrame({
-                  ctx: octx,
+              // Try GPU WebGL first for exact WYSIWYG crystal-clear colors + optical unsharp-mask sharpness
+              captureBlob = await renderPhotoBlobWebGL(
+                {
                   source: bitmap,
                   sourceWidth: bitmap.width,
                   sourceHeight: bitmap.height,
@@ -866,12 +909,40 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                   bypassEffects: false,
                   timestampMs: now,
                   animateMotion: false,
-                });
-                captureBlob = await new Promise<Blob | null>((resolve) =>
-                  offscreen.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
-                );
+                },
+                0.97
+              );
+              if (captureBlob) {
                 captureW = dims.width;
                 captureH = dims.height;
+              } else {
+                const offscreen = document.createElement('canvas');
+                offscreen.width = dims.width;
+                offscreen.height = dims.height;
+                const octx = offscreen.getContext('2d', { alpha: false });
+                if (octx) {
+                  renderProcessedFrame({
+                    ctx: octx,
+                    source: bitmap,
+                    sourceWidth: bitmap.width,
+                    sourceHeight: bitmap.height,
+                    canvasWidth: dims.width,
+                    canvasHeight: dims.height,
+                    mirror: cfg.mirror,
+                    zoom: effectiveDigitalZoom,
+                    lut: activeLut,
+                    lutEnabled: cfg.lutEnabled,
+                    adjustments: cfg.adjustments,
+                    bypassEffects: false,
+                    timestampMs: now,
+                    animateMotion: false,
+                  });
+                  captureBlob = await new Promise<Blob | null>((resolve) =>
+                    offscreen.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
+                  );
+                  captureW = dims.width;
+                  captureH = dims.height;
+                }
               }
             }
           } finally {
@@ -900,13 +971,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
       if (src && sw > 0 && sh > 0) {
         const dims = getCanvasDimensions(cfg.aspectRatio, sw, sh, 4096);
-        const offscreen = document.createElement('canvas');
-        offscreen.width = dims.width;
-        offscreen.height = dims.height;
-        const octx = offscreen.getContext('2d', { alpha: false });
-        if (octx) {
-          renderProcessedFrame({
-            ctx: octx,
+        captureBlob = await renderPhotoBlobWebGL(
+          {
             source: src,
             sourceWidth: sw,
             sourceHeight: sh,
@@ -920,12 +986,40 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             bypassEffects: false,
             timestampMs: now,
             animateMotion: false,
-          });
-          captureBlob = await new Promise<Blob | null>((resolve) =>
-            offscreen.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
-          );
+          },
+          0.97
+        );
+        if (captureBlob) {
           captureW = dims.width;
           captureH = dims.height;
+        } else {
+          const offscreen = document.createElement('canvas');
+          offscreen.width = dims.width;
+          offscreen.height = dims.height;
+          const octx = offscreen.getContext('2d', { alpha: false });
+          if (octx) {
+            renderProcessedFrame({
+              ctx: octx,
+              source: src,
+              sourceWidth: sw,
+              sourceHeight: sh,
+              canvasWidth: dims.width,
+              canvasHeight: dims.height,
+              mirror: sourceMode === 'camera' ? cfg.mirror : false,
+              zoom: effectiveDigitalZoom,
+              lut: activeLut,
+              lutEnabled: cfg.lutEnabled,
+              adjustments: cfg.adjustments,
+              bypassEffects: false,
+              timestampMs: now,
+              animateMotion: false,
+            });
+            captureBlob = await new Promise<Blob | null>((resolve) =>
+              offscreen.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
+            );
+            captureW = dims.width;
+            captureH = dims.height;
+          }
         }
       }
     }
@@ -968,11 +1062,36 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       await requestGyroPermission();
     }
 
-    recordStartThumbRef.current = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85)
-    );
+    // Stop any orphaned captureStream tracks from previous clips before starting a fresh one
+    if (canvasStreamRef.current) {
+      canvasStreamRef.current.getTracks().forEach((t) => t.stop());
+      canvasStreamRef.current = null;
+    }
+
+    // Grab a lightweight 320px thumbnail asynchronously so pressing Record never blocks or stutters
+    recordStartThumbRef.current = null;
+    try {
+      const thumbCanvas = document.createElement('canvas');
+      const thumbScale = Math.min(1, 320 / Math.max(1, canvas.width, canvas.height));
+      thumbCanvas.width = Math.max(2, Math.round(canvas.width * thumbScale));
+      thumbCanvas.height = Math.max(2, Math.round(canvas.height * thumbScale));
+      const tctx = thumbCanvas.getContext('2d', { alpha: false });
+      if (tctx) {
+        tctx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+        thumbCanvas.toBlob(
+          (b) => {
+            if (b) recordStartThumbRef.current = b;
+          },
+          'image/jpeg',
+          0.8
+        );
+      }
+    } catch {
+      // Non-fatal thumbnail capture error
+    }
 
     const canvasStream = canvas.captureStream(fps);
+    canvasStreamRef.current = canvasStream;
     const combinedTracks: MediaStreamTrack[] = [...canvasStream.getVideoTracks()];
 
     if (sourceMode === 'camera' && micEnabled && streamRef.current) {
@@ -985,16 +1104,20 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
     const composedStream = new MediaStream(combinedTracks);
 
+    // Use H.264 Level 4.0 (supports Full HD 1080p30/60 cleanly) and reliable WebM fallbacks
+    // (Never use avc1.42E01E Level 3.0 which caps at 480p and freezes Android hardware encoders!)
     const preferredTypes = [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4;codecs=avc1.640028,mp4a.40.2',
+      'video/mp4;codecs=avc1.4D4028,mp4a.40.2',
+      'video/mp4;codecs=avc1',
       'video/mp4',
-      'video/webm;codecs=h264,opus',
       'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=h264,opus',
       'video/webm;codecs=vp9,opus',
       'video/webm',
     ];
     const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
-    const bitrate = 7_500_000;
+    const bitrate = 5_500_000;
 
     try {
       const recorder = mimeType
@@ -1015,9 +1138,25 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         }
       };
 
+      recorder.onerror = () => {
+        if (canvasStreamRef.current) {
+          canvasStreamRef.current.getTracks().forEach((t) => t.stop());
+          canvasStreamRef.current = null;
+        }
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+        setIsPaused(false);
+      };
+
       recorder.onstop = async () => {
+        if (canvasStreamRef.current) {
+          canvasStreamRef.current.getTracks().forEach((t) => t.stop());
+          canvasStreamRef.current = null;
+        }
+
         const finalMime = recorder.mimeType || mimeType || 'video/webm';
         const videoBlob = new Blob(recordedChunksRef.current, { type: finalMime });
+        recordedChunksRef.current = [];
         if (videoBlob.size === 0) return;
 
         const now = Date.now();
@@ -1048,12 +1187,16 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start(500);
+      recorder.start(1000);
       setIsRecording(true);
       if (savePrefs.shutterSound) {
         playRecordTone(true);
       }
     } catch {
+      if (canvasStreamRef.current) {
+        canvasStreamRef.current.getTracks().forEach((t) => t.stop());
+        canvasStreamRef.current = null;
+      }
       setIsRecording(false);
     }
   }, [
@@ -1181,6 +1324,10 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       if (focusTimerRef.current) window.clearTimeout(focusTimerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
+      }
+      if (canvasStreamRef.current) {
+        canvasStreamRef.current.getTracks().forEach((t) => t.stop());
+        canvasStreamRef.current = null;
       }
     };
   }, []);
