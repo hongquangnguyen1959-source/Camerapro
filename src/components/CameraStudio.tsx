@@ -28,7 +28,6 @@ import {
   FrameGuideMode,
   GalleryItemRecord,
   GalleryItemView,
-  HistogramData,
   ManualAdjustments,
   SavePreferences,
   SourceMode,
@@ -46,7 +45,7 @@ import {
 import { playCountdownBeep, playRecordTone, playShutterSound } from '../lib/sound';
 import { useGyroStabilizer } from '../hooks/useGyroStabilizer';
 import { FilterControlPanel, FilterTrayTab } from './FilterControlPanel';
-import { LiveHistogram } from './LiveHistogram';
+import { LiveHistogram, LiveHistogramHandle } from './LiveHistogram';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface CameraStudioProps {
@@ -179,16 +178,16 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     height: 1920,
   });
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
-  const [histogramData, setHistogramData] = useState<HistogramData | null>(null);
 
   const [countdown, setCountdown] = useState<number | null>(null);
   const [flashActive, setFlashActive] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
-  const [recordElapsedMs, setRecordElapsedMs] = useState<number>(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const histogramRef = useRef<LiveHistogramHandle | null>(null);
+  const timecodeSpanRef = useRef<HTMLSpanElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const activeCameraDeviceIdRef = useRef<string | null>(null);
   const sampleImageRef = useRef<HTMLImageElement | null>(null);
@@ -205,6 +204,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const countdownTimerRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const lastHistTimeRef = useRef<number>(0);
+  const configVersionRef = useRef<number>(0);
   const canvasDimsRef = useRef<{ width: number; height: number }>({ width: 1080, height: 1920 });
 
   const { requestGyroPermission, sampleOffset } = useGyroStabilizer(
@@ -244,6 +244,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       isRecording,
       showHistogram,
     };
+    configVersionRef.current += 1;
   }, [
     lutId,
     lutEnabled,
@@ -549,13 +550,15 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, [sourceMode, startCamera]);
 
-  // Auto-reconnect camera when returning to installed PWA from background
+  // Auto-reconnect or resume camera when returning to installed PWA from background
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && sourceMode === 'camera') {
         const track = streamRef.current?.getVideoTracks()[0];
         if (!track || track.readyState !== 'live') {
           startCamera();
+        } else if (videoRef.current?.paused) {
+          videoRef.current.play().catch(() => {});
         }
       }
     };
@@ -579,11 +582,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     };
   }, []);
 
-  // Frame-synced real-time LUT & RGB Histogram rendering loop
+  // Freeze-proof, deduplicated real-time LUT & zero-rerender RGB Histogram rendering loop
   useEffect(() => {
     let cancelled = false;
     let rafId = 0;
-    let vfcId = 0;
+    let lastVideoTime = -1;
+    let lastRenderedConfigVersion = -1;
+    let lastDrawTime = 0;
+    let lastWatchdogTime = 0;
 
     const drawFrame = (now: number) => {
       const canvas = canvasRef.current;
@@ -594,6 +600,16 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       const cfg = renderConfigRef.current;
       const activeLut = getLutById(cfg.lutId);
 
+      // Lightweight watchdog: if mobile camera video pauses transiently while track is still live, auto-resume
+      if (cfg.sourceMode === 'camera' && now - lastWatchdogTime > 1200) {
+        lastWatchdogTime = now;
+        const vid = videoRef.current;
+        const track = streamRef.current?.getVideoTracks()[0];
+        if (vid && vid.paused && track && track.readyState === 'live') {
+          vid.play().catch(() => {});
+        }
+      }
+
       let source: HTMLVideoElement | HTMLImageElement | null = null;
       let sw = 0;
       let sh = 0;
@@ -603,10 +619,31 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         source = videoRef.current;
         sw = videoRef.current.videoWidth;
         sh = videoRef.current.videoHeight;
+
+        // Avoid redundant GPU redraws on 120Hz screens when the camera hasn't produced a new frame yet
+        const vt = videoRef.current.currentTime;
+        const configChanged = configVersionRef.current !== lastRenderedConfigVersion;
+        if (
+          !cfg.isRecording &&
+          !configChanged &&
+          vt === lastVideoTime &&
+          now - lastDrawTime < 48
+        ) {
+          return;
+        }
+        lastVideoTime = vt;
       } else if (cfg.sourceMode === 'upload' && uploadedImageRef.current?.complete) {
         source = uploadedImageRef.current;
         sw = uploadedImageRef.current.naturalWidth;
         sh = uploadedImageRef.current.naturalHeight;
+        // Static uploaded image only needs redrawing when config changes or every 200ms
+        if (
+          !cfg.isRecording &&
+          configVersionRef.current === lastRenderedConfigVersion &&
+          now - lastDrawTime < 200
+        ) {
+          return;
+        }
       } else if (cfg.sourceMode === 'sample' && sampleImageRef.current?.complete) {
         source = sampleImageRef.current;
         sw = sampleImageRef.current.naturalWidth;
@@ -614,9 +651,13 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         animateMotion = true;
       }
 
+      lastRenderedConfigVersion = configVersionRef.current;
+      lastDrawTime = now;
+
       if (source && sw > 0 && sh > 0) {
         if (!cfg.isRecording) {
-          const previewMaxEdge = cfg.captureMode === 'video' ? 1920 : 2560;
+          // Keep live viewfinder crisp yet ultra-fast on mobile GPUs (photos capture at full 4096px offscreen)
+          const previewMaxEdge = 1280;
           const targetDims = getCanvasDimensions(cfg.aspectRatio, sw, sh, previewMaxEdge);
           if (canvas.width !== targetDims.width || canvas.height !== targetDims.height) {
             canvas.width = targetDims.width;
@@ -654,13 +695,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           timestampMs: now,
           animateMotion,
           stabilizeOffset: gyro ? { x: gyro.x, y: gyro.y, overscan: 1.08 } : undefined,
+          previewMode: !cfg.isRecording,
         });
 
-        // Update live RGB histogram ~6 times/sec (zero GPU overhead)
-        if (cfg.showHistogram && now - lastHistTimeRef.current > 160) {
+        // Update live RGB histogram ~2 times/sec imperatively (ZERO React re-renders, paused while recording)
+        if (cfg.showHistogram && !cfg.isRecording && now - lastHistTimeRef.current > 500) {
           lastHistTimeRef.current = now;
           const sampled = sampleCanvasHistogram(canvas);
-          if (sampled) setHistogramData(sampled);
+          if (sampled) histogramRef.current?.draw(sampled);
         }
       } else {
         ctx.fillStyle = '#050506';
@@ -668,52 +710,41 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       }
     };
 
-    const videoEl = videoRef.current;
-    const canUseVfc =
-      sourceMode === 'camera' &&
-      cameraStatus === 'ready' &&
-      videoEl !== null &&
-      typeof videoEl.requestVideoFrameCallback === 'function';
-
-    if (canUseVfc && videoEl) {
-      const onVideoFrame = (now: number) => {
-        if (cancelled) return;
-        drawFrame(now);
-        vfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
-      };
-      vfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
-    } else {
-      const onAnimFrame = (now: number) => {
-        if (cancelled) return;
-        drawFrame(now);
-        rafId = window.requestAnimationFrame(onAnimFrame);
-      };
+    const onAnimFrame = (now: number) => {
+      if (cancelled) return;
+      drawFrame(now);
       rafId = window.requestAnimationFrame(onAnimFrame);
-    }
+    };
+    rafId = window.requestAnimationFrame(onAnimFrame);
 
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
-      if (vfcId && videoEl && typeof videoEl.cancelVideoFrameCallback === 'function') {
-        videoEl.cancelVideoFrameCallback(vfcId);
-      }
     };
   }, [sourceMode, cameraStatus, sampleOffset]);
 
-  // Smooth Blackmagic HH:MM:SS:FF live timecode ticker while recording
+  // Zero-rerender Blackmagic HH:MM:SS:FF live timecode ticker while recording
   useEffect(() => {
-    if (!isRecording || isPaused) return;
+    if (!isRecording) {
+      if (timecodeSpanRef.current) {
+        timecodeSpanRef.current.textContent = formatTimecode(0, fps);
+      }
+      return;
+    }
+    if (isPaused) return;
     recordTickStartRef.current = performance.now();
     const interval = window.setInterval(() => {
       const elapsed = recordAccumMsRef.current + (performance.now() - recordTickStartRef.current);
-      setRecordElapsedMs(elapsed);
       recordDurationRef.current = Math.max(1, Math.round(elapsed / 1000));
-    }, 50);
+      if (timecodeSpanRef.current) {
+        timecodeSpanRef.current.textContent = formatTimecode(elapsed, fps);
+      }
+    }, 80);
     return () => {
       recordAccumMsRef.current += performance.now() - recordTickStartRef.current;
       window.clearInterval(interval);
     };
-  }, [isRecording, isPaused]);
+  }, [isRecording, isPaused, fps]);
 
   const handleViewfinderTap = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (trayOpen) {
@@ -973,7 +1004,9 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       recordedChunksRef.current = [];
       recordDurationRef.current = 0;
       recordAccumMsRef.current = 0;
-      setRecordElapsedMs(0);
+      if (timecodeSpanRef.current) {
+        timecodeSpanRef.current.textContent = formatTimecode(0, fps);
+      }
       setIsPaused(false);
 
       recorder.ondataavailable = (ev) => {
@@ -1042,12 +1075,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     mediaRecorderRef.current = null;
     setIsRecording(false);
     setIsPaused(false);
-    setRecordElapsedMs(0);
     recordAccumMsRef.current = 0;
+    if (timecodeSpanRef.current) {
+      timecodeSpanRef.current.textContent = formatTimecode(0, fps);
+    }
     if (savePrefs.shutterSound) {
       playRecordTone(false);
     }
-  }, [savePrefs.shutterSound]);
+  }, [fps, savePrefs.shutterSound]);
 
   const togglePauseRecording = useCallback(() => {
     const rec = mediaRecorderRef.current;
@@ -1347,8 +1382,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
   return (
     <div className="fixed inset-0 w-full h-full bg-black overflow-hidden select-none">
-      {/* Hidden video element & file uploader */}
-      <video ref={videoRef} playsInline muted className="hidden" />
+      {/* Active 1px video element (never display:none so mobile browsers never throttle camera decoding) */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        className="fixed top-0 left-0 w-px h-px opacity-0 pointer-events-none"
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1479,8 +1520,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       <header
         className={`absolute top-0 left-0 z-20 pt-[max(env(safe-area-inset-top,0px),0px)] ${
           isPhoneLandscape
-            ? 'right-20 bg-gradient-to-b from-black/78 via-black/45 to-transparent'
-            : 'right-0 bg-[#09090C]/85 backdrop-blur-md border-b border-white/10'
+            ? 'right-20 bg-gradient-to-b from-black/42 via-black/14 to-transparent'
+            : 'right-0 bg-black/45 backdrop-blur-sm border-b border-white/8'
         }`}
       >
         {/* Row 1: Authentic Blackmagic Telemetry Readouts (LENS / FPS / SHUTTER / TIMECODE / ISO / WB / LUT) */}
@@ -1538,7 +1579,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                   }`}
                 />
               )}
-              <span>{formatTimecode(recordElapsedMs, fps)}</span>
+              <span ref={timecodeSpanRef}>{formatTimecode(0, fps)}</span>
             </div>
             <div className="text-[10px] font-mono tabular-nums text-zinc-400 mt-0.5 leading-none truncate max-w-[150px] sm:max-w-xs">
               {activeResolution
@@ -1792,7 +1833,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       {isPhoneLandscape ? (
         <>
           {/* Right Vertical Blackmagic Cinema Control Rail */}
-          <aside className="absolute top-0 right-0 bottom-0 z-20 w-20 bg-[#09090C]/90 backdrop-blur-md border-l border-white/10 py-2.5 px-2 flex flex-col items-center justify-between">
+          <aside className="absolute top-0 right-0 bottom-0 z-20 w-20 bg-[#09090C]/72 backdrop-blur-md border-l border-white/10 py-2.5 px-2 flex flex-col items-center justify-between">
             {/* Top: Flip Camera + Mode Toggle */}
             <div className="flex flex-col items-center gap-2">
               <button
@@ -1892,7 +1933,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
           {/* Authentic Blackmagic Right-Edge Translucent Vertical LUT Wheel in Landscape */}
           {trayOpen && trayTab === 'lut' && (
-            <div className="absolute top-0 bottom-0 right-20 z-20 w-56 sm:w-64 bg-gradient-to-l from-black/88 via-black/62 to-transparent flex flex-col">
+            <div className="absolute top-0 bottom-0 right-20 z-20 w-56 sm:w-64 bg-gradient-to-l from-black/62 via-black/32 to-transparent flex flex-col">
               {/* Iconic Top Blue ON / OFF Block */}
               <div className="pt-11 px-2.5 pb-2 flex items-center justify-end gap-1.5">
                 <button
@@ -1970,7 +2011,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 />
               ) : (
                 <div className="flex items-end justify-between gap-2">
-                  {showHistogram ? <LiveHistogram data={histogramData} /> : <div />}
+                  {showHistogram ? <LiveHistogram ref={histogramRef} /> : <div />}
 
                   {!trayOpen && (
                     <div className="flex items-center gap-1 p-1 rounded-xl bg-black/60 backdrop-blur-md border border-white/12 max-w-[65%]">
@@ -2015,12 +2056,12 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         /* =====================================================================
             PORTRAIT & DESKTOP BLACKMAGIC CINEMA BOTTOM CONTROL DECK
            ===================================================================== */
-        <div className="absolute bottom-0 left-0 right-0 z-20 px-3 sm:px-5 pt-6 pb-[calc(env(safe-area-inset-bottom,0px)+28px)] sm:pb-7 bg-gradient-to-t from-black/95 via-black/75 to-transparent pointer-events-none">
+        <div className="absolute bottom-0 left-0 right-0 z-20 px-3 sm:px-5 pt-4 pb-[calc(env(safe-area-inset-bottom,0px)+28px)] sm:pb-7 bg-gradient-to-t from-black/48 via-black/14 to-transparent pointer-events-none">
           <div className="max-w-2xl mx-auto space-y-2.5 pointer-events-auto">
             {/* Live RGB Histogram + Quick Active LUT Bar (only when tray is collapsed for unobstructed framing) */}
             {!trayOpen && (
               <div className="flex items-end justify-between gap-2">
-                {showHistogram ? <LiveHistogram data={histogramData} /> : <div />}
+                {showHistogram ? <LiveHistogram ref={histogramRef} /> : <div />}
 
                 {/* Blackmagic Floating Quick LUT Switcher (< 01 · Trời Xanh Rực Rỡ >) */}
                 <div className="flex items-center gap-1 p-1 rounded-xl bg-black/65 backdrop-blur-md border border-white/12 max-w-[70%] sm:max-w-sm">
