@@ -16,6 +16,8 @@ export interface WebGLRenderParams {
   animateMotion?: boolean;
   stabilizeOffset?: { x: number; y: number; overscan: number };
   sharpness?: number;
+  hdrEnabled?: boolean;
+  originalMode?: boolean;
 }
 
 const VERTEX_SHADER_SRC = `
@@ -43,6 +45,8 @@ uniform vec2 uTexelSize;
 uniform vec4 uCropRect; // x, y, w, h in normalized source UV
 uniform float uMirror;
 uniform float uBypass;
+uniform float uOriginal;
+uniform float uHdr;
 
 // Optical clarity & sharpening
 uniform float uSharpness;
@@ -110,24 +114,49 @@ void main() {
   vec2 sampleUv = uCropRect.xy + uv * uCropRect.zw;
   vec3 rgb = texture2D(uTex, sampleUv).rgb;
 
-  // 1. Halo-free optical luminance sharpening (crisp foliage, eyes, edges without noise)
-  if (uSharpness > 0.001) {
+  // Compute local luminance detail once (shared by optical sharpening & HDR micro-contrast)
+  float lC = calcLuma(rgb);
+  float localDetail = 0.0;
+  if (uSharpness > 0.001 || uHdr > 0.5) {
     vec2 dx = vec2(uTexelSize.x, 0.0);
     vec2 dy = vec2(0.0, uTexelSize.y);
-    float lC = calcLuma(rgb);
     float lN = calcLuma(texture2D(uTex, sampleUv - dy).rgb);
     float lS = calcLuma(texture2D(uTex, sampleUv + dy).rgb);
     float lE = calcLuma(texture2D(uTex, sampleUv + dx).rgb);
     float lW = calcLuma(texture2D(uTex, sampleUv - dx).rgb);
-
-    float detail = lC - 0.25 * (lN + lS + lE + lW);
-    // Attenuate in deep noisy shadows and bright clipped highlights
-    float mask = smoothstep(0.04, 0.18, lC) * smoothstep(0.98, 0.84, lC);
-    detail = clamp(detail, -0.095, 0.095) * mask;
-    rgb = clamp(rgb + detail * uSharpness, 0.0, 1.0);
+    localDetail = lC - 0.25 * (lN + lS + lE + lW);
   }
 
-  if (uBypass < 0.5) {
+  // 1. Halo-free optical luminance sharpening (crisp foliage, eyes, edges without noise)
+  if (uSharpness > 0.001) {
+    float mask = smoothstep(0.04, 0.18, lC) * smoothstep(0.98, 0.84, lC);
+    float sharpDetail = clamp(localDetail, -0.095, 0.095) * mask;
+    rgb = clamp(rgb + sharpDetail * uSharpness, 0.0, 1.0);
+  }
+
+  // 1B. True Real-Time HDR Dual-Exposure Tone Mapping (works in both Original & LUT modes!)
+  if (uHdr > 0.5 && uBypass < 0.5) {
+    float lHdr = calcLuma(rgb);
+    // Recover dark shadows cleanly while keeping true black deep
+    float shadowMask = smoothstep(0.48, 0.04, lHdr) * smoothstep(0.005, 0.06, lHdr);
+    rgb = clamp(rgb * (1.0 + shadowMask * 0.34) + vec3(shadowMask * 0.025), 0.0, 1.0);
+
+    // Recover bright sky / sunlit highlights with soft filmic compression
+    float hiMask = smoothstep(0.62, 1.0, lHdr);
+    vec3 compressedHi = rgb / (1.0 + (rgb - 0.62) * 0.28);
+    rgb = mix(rgb, clamp(compressedHi, 0.0, 1.0), hiMask * 0.55);
+
+    // HDR micro-contrast & pure dynamic vibrance
+    float hdrDetail = clamp(localDetail, -0.08, 0.08) * smoothstep(0.06, 0.22, lHdr);
+    rgb = clamp(rgb + hdrDetail * 0.45, 0.0, 1.0);
+    float maxH = max(rgb.r, max(rgb.g, rgb.b));
+    float minH = min(rgb.r, min(rgb.g, rgb.b));
+    float hdrLuma = calcLuma(rgb);
+    float hdrVib = 0.16 * (1.0 - (maxH - minH) * 0.65);
+    rgb = clamp(mix(vec3(hdrLuma), rgb, 1.0 + hdrVib), 0.0, 1.0);
+  }
+
+  if (uBypass < 0.5 && uOriginal < 0.5) {
     // 2. Optical Dehaze / Crystal-Clear Veil Removal (removes milky phone webcam haze)
     if (uDehaze > 0.001) {
       vec3 inv = 1.0 - rgb;
@@ -304,6 +333,8 @@ interface UniformLocations {
   uCropRect: WebGLUniformLocation | null;
   uMirror: WebGLUniformLocation | null;
   uBypass: WebGLUniformLocation | null;
+  uOriginal: WebGLUniformLocation | null;
+  uHdr: WebGLUniformLocation | null;
   uSharpness: WebGLUniformLocation | null;
   uDehaze: WebGLUniformLocation | null;
   uBrightness: WebGLUniformLocation | null;
@@ -469,6 +500,8 @@ export class WebGLCameraRenderer {
       uCropRect: gl.getUniformLocation(program, 'uCropRect'),
       uMirror: gl.getUniformLocation(program, 'uMirror'),
       uBypass: gl.getUniformLocation(program, 'uBypass'),
+      uOriginal: gl.getUniformLocation(program, 'uOriginal'),
+      uHdr: gl.getUniformLocation(program, 'uHdr'),
       uSharpness: gl.getUniformLocation(program, 'uSharpness'),
       uDehaze: gl.getUniformLocation(program, 'uDehaze'),
       uBrightness: gl.getUniformLocation(program, 'uBrightness'),
@@ -554,6 +587,8 @@ export class WebGLCameraRenderer {
       animateMotion = false,
       stabilizeOffset,
       sharpness = 0.68,
+      hdrEnabled = false,
+      originalMode = false,
     } = params;
 
     if (sourceWidth === 0 || sourceHeight === 0 || canvasWidth === 0 || canvasHeight === 0) {
@@ -611,12 +646,16 @@ export class WebGLCameraRenderer {
     const sx = Math.max(0, Math.min(sourceWidth - cropW, (sourceWidth - cropW) / 2 + panX));
     const sy = Math.max(0, Math.min(sourceHeight - cropH, (sourceHeight - cropH) / 2 + panY));
 
+    const isPureOriginal = originalMode || !lutEnabled || lut.id === 'original';
+
     gl.uniform2f(u.uTexelSize, 1 / sourceWidth, 1 / sourceHeight);
     gl.uniform4f(u.uCropRect, sx / sourceWidth, sy / sourceHeight, cropW / sourceWidth, cropH / sourceHeight);
     gl.uniform1f(u.uMirror, mirror ? 1 : 0);
     gl.uniform1f(u.uBypass, bypassEffects ? 1 : 0);
+    gl.uniform1f(u.uOriginal, isPureOriginal ? 1 : 0);
+    gl.uniform1f(u.uHdr, hdrEnabled ? 1 : 0);
 
-    const activeLutIntensity = bypassEffects || !lutEnabled ? 0 : adjustments.lutIntensity / 100;
+    const activeLutIntensity = bypassEffects || isPureOriginal ? 0 : adjustments.lutIntensity / 100;
     const isoBrightness = bypassEffects
       ? 1
       : Math.max(0.65, Math.min(1.48, 1 + Math.log2(adjustments.iso / 400) * 0.18));
@@ -636,10 +675,10 @@ export class WebGLCameraRenderer {
 
     // Crystal-clear optical dehaze & vibrance (stronger on clean/modern LUTs, disabled on hazy vintage)
     const isVintageFade = lut.fade > 0.03 && activeLutIntensity > 0.2;
-    const dehaze = bypassEffects || isVintageFade ? 0 : 0.042;
-    const vibrance = bypassEffects || lutGray > 0.5 ? 0 : 0.14 * (0.4 + 0.6 * activeLutIntensity);
+    const dehaze = bypassEffects || isPureOriginal || isVintageFade ? 0 : 0.042;
+    const vibrance = bypassEffects || isPureOriginal || lutGray > 0.5 ? 0 : 0.14 * (0.4 + 0.6 * activeLutIntensity);
 
-    gl.uniform1f(u.uSharpness, bypassEffects ? 0.25 : sharpness);
+    gl.uniform1f(u.uSharpness, bypassEffects ? 0.2 : isPureOriginal ? 0.25 : sharpness);
     gl.uniform1f(u.uDehaze, dehaze);
     gl.uniform1f(u.uBrightness, bri);
     gl.uniform1f(u.uContrast, con);

@@ -148,6 +148,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const [zoom, setZoom] = useState<number>(1);
   const [usingHardwareZoom, setUsingHardwareZoom] = useState<boolean>(false);
   const [stabilizeEnabled, setStabilizeEnabled] = useState<boolean>(true);
+  const [hdrEnabled, setHdrEnabled] = useState<boolean>(false);
   const [frameGuide, setFrameGuide] = useState<FrameGuideMode>('thirds');
   const [showHistogram, setShowHistogram] = useState<boolean>(true);
   const [mirror, setMirror] = useState<boolean>(() => {
@@ -208,7 +209,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const focusTimerRef = useRef<number | null>(null);
   const lastHistTimeRef = useRef<number>(0);
   const configVersionRef = useRef<number>(0);
+  const lastNonOriginalLutRef = useRef<string>(lutId !== 'original' ? lutId : 'cinematic-v2-log');
   const canvasDimsRef = useRef<{ width: number; height: number }>({ width: 1080, height: 1920 });
+
+  useEffect(() => {
+    if (lutId && lutId !== 'original') {
+      lastNonOriginalLutRef.current = lutId;
+    }
+  }, [lutId]);
 
   const { requestGyroPermission, sampleOffset } = useGyroStabilizer(
     captureMode === 'video' && stabilizeEnabled && sourceMode === 'camera',
@@ -218,6 +226,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   const renderConfigRef = useRef({
     lutId,
     lutEnabled,
+    hdrEnabled,
     adjustments,
     aspectRatio,
     mirror,
@@ -235,6 +244,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     renderConfigRef.current = {
       lutId,
       lutEnabled,
+      hdrEnabled,
       adjustments,
       aspectRatio,
       mirror,
@@ -251,6 +261,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
   }, [
     lutId,
     lutEnabled,
+    hdrEnabled,
     adjustments,
     aspectRatio,
     mirror,
@@ -700,6 +711,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         const gyro = useEis ? sampleOffset() : undefined;
         const stabilizeOffset = gyro ? { x: gyro.x, y: gyro.y, overscan: 1.08 } : undefined;
 
+        const isOriginalRender = !cfg.lutEnabled || cfg.lutId === 'original';
+
         if (useWebGL && glRenderer) {
           glRenderer.render({
             source,
@@ -717,6 +730,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             animateMotion,
             stabilizeOffset,
             sharpness: 0.72,
+            hdrEnabled: cfg.hdrEnabled,
+            originalMode: isOriginalRender,
           });
         } else {
           const ctx = canvas.getContext('2d', { alpha: false });
@@ -738,6 +753,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               animateMotion,
               stabilizeOffset,
               previewMode: !cfg.isRecording,
+              hdrEnabled: cfg.hdrEnabled,
+              originalMode: isOriginalRender,
             });
           }
         }
@@ -893,6 +910,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
             if (orientationMatches) {
               const dims = getCanvasDimensions(cfg.aspectRatio, bitmap.width, bitmap.height, 4096);
+              const isOrigPhoto = !cfg.lutEnabled || cfg.lutId === 'original';
               // Try GPU WebGL first for exact WYSIWYG crystal-clear colors + optical unsharp-mask sharpness
               captureBlob = await renderPhotoBlobWebGL(
                 {
@@ -909,6 +927,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                   bypassEffects: false,
                   timestampMs: now,
                   animateMotion: false,
+                  hdrEnabled: cfg.hdrEnabled,
+                  originalMode: isOrigPhoto,
                 },
                 0.97
               );
@@ -936,6 +956,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                     bypassEffects: false,
                     timestampMs: now,
                     animateMotion: false,
+                    hdrEnabled: cfg.hdrEnabled,
+                    originalMode: isOrigPhoto,
                   });
                   captureBlob = await new Promise<Blob | null>((resolve) =>
                     offscreen.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
@@ -971,6 +993,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
       if (src && sw > 0 && sh > 0) {
         const dims = getCanvasDimensions(cfg.aspectRatio, sw, sh, 4096);
+        const isOrigPhoto = !cfg.lutEnabled || cfg.lutId === 'original';
         captureBlob = await renderPhotoBlobWebGL(
           {
             source: src,
@@ -986,6 +1009,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
             bypassEffects: false,
             timestampMs: now,
             animateMotion: false,
+            hdrEnabled: cfg.hdrEnabled,
+            originalMode: isOrigPhoto,
           },
           0.97
         );
@@ -1013,6 +1038,8 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               bypassEffects: false,
               timestampMs: now,
               animateMotion: false,
+              hdrEnabled: cfg.hdrEnabled,
+              originalMode: isOrigPhoto,
             });
             captureBlob = await new Promise<Blob | null>((resolve) =>
               offscreen.toBlob((b) => resolve(b), 'image/jpeg', 0.97)
@@ -1034,6 +1061,15 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
 
     if (!captureBlob) return;
 
+    const isOrigPhoto = !cfg.lutEnabled || cfg.lutId === 'original';
+    const photoModeLabel = isOrigPhoto
+      ? cfg.hdrEnabled
+        ? 'Ảnh gốc (Không Filter) · HDR'
+        : 'Ảnh gốc (Không Filter)'
+      : cfg.hdrEnabled
+        ? `${activeLut.code} · ${activeLut.name} + HDR`
+        : `${activeLut.code} · ${activeLut.name}`;
+
     const stamp = new Date(now).toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const record: GalleryItemRecord = {
       id: `photo_${now}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1044,7 +1080,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
       width: captureW,
       height: captureH,
       size: captureBlob.size,
-      colorModeName: cfg.lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'Nguyên bản (LUT OFF)',
+      colorModeName: photoModeLabel,
       vintageFilterName: 'Không bộ lọc',
       aspectRatio,
       createdAt: now,
@@ -1164,6 +1200,16 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
         const stamp = new Date(now).toISOString().replace(/[:.]/g, '-').slice(0, 19);
         const activeLut = getLutById(renderConfigRef.current.lutId);
 
+        const isOrigVid =
+          !renderConfigRef.current.lutEnabled || renderConfigRef.current.lutId === 'original';
+        const videoModeLabel = isOrigVid
+          ? renderConfigRef.current.hdrEnabled
+            ? 'Ảnh gốc (Không Filter) · HDR'
+            : 'Ảnh gốc (Không Filter)'
+          : renderConfigRef.current.hdrEnabled
+            ? `${activeLut.code} · ${activeLut.name} + HDR`
+            : `${activeLut.code} · ${activeLut.name}`;
+
         const record: GalleryItemRecord = {
           id: `video_${now}_${Math.random().toString(36).slice(2, 7)}`,
           type: 'video',
@@ -1175,9 +1221,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           height: canvas.height,
           size: videoBlob.size,
           durationSec: Math.max(1, recordDurationRef.current),
-          colorModeName: renderConfigRef.current.lutEnabled
-            ? `${activeLut.code} · ${activeLut.name}`
-            : 'Nguyên bản (LUT OFF)',
+          colorModeName: videoModeLabel,
           vintageFilterName: 'Không bộ lọc',
           aspectRatio: renderConfigRef.current.aspectRatio,
           createdAt: now,
@@ -1370,11 +1414,31 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
     setAspectRatio(ASPECT_RATIOS[(idx + 1) % ASPECT_RATIOS.length].id);
   };
 
+  const isOriginalMode = !lutEnabled || lutId === 'original';
+
+  const toggleOriginalMode = () => {
+    if (isOriginalMode) {
+      const targetId =
+        lastNonOriginalLutRef.current && lastNonOriginalLutRef.current !== 'original'
+          ? lastNonOriginalLutRef.current
+          : 'cinematic-v2-log';
+      onSelectLut(targetId);
+      onToggleLutEnabled(true);
+    } else {
+      onToggleLutEnabled(false);
+    }
+  };
+
   const stepLut = (delta: number) => {
-    const idx = LUT_PRESETS.findIndex((l) => l.id === lutId);
-    const nextIdx = (idx + delta + LUT_PRESETS.length) % LUT_PRESETS.length;
-    onSelectLut(LUT_PRESETS[nextIdx].id);
-    if (!lutEnabled) onToggleLutEnabled(true);
+    const currentId = isOriginalMode ? 'original' : lutId;
+    const idx = LUT_PRESETS.findIndex((l) => l.id === currentId);
+    const nextLut = LUT_PRESETS[(idx + delta + LUT_PRESETS.length) % LUT_PRESETS.length];
+    onSelectLut(nextLut.id);
+    if (nextLut.id === 'original') {
+      onToggleLutEnabled(false);
+    } else {
+      onToggleLutEnabled(true);
+    }
   };
 
   const handleFlipCamera = () => {
@@ -1728,15 +1792,16 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               )}
               <span ref={timecodeSpanRef}>{formatTimecode(0, fps)}</span>
             </div>
-            <div className="text-[10px] font-mono tabular-nums text-zinc-400 mt-0.5 leading-none truncate max-w-[150px] sm:max-w-xs">
+            <div className="text-[10px] font-mono tabular-nums text-zinc-400 mt-0.5 leading-none truncate max-w-[165px] sm:max-w-xs">
               {activeResolution
                 ? `${activeResolution.width}×${activeResolution.height}`
                 : currentRatioLabel}
               {captureMode === 'video' && stabilizeEnabled ? ' · EIS' : ''}
+              {hdrEnabled ? ' · HDR' : ''}
             </div>
           </div>
 
-          {/* Right Cinema Parameters + Iconic Blue LUT Toggle */}
+          {/* Right Cinema Parameters + HDR + Iconic Blue LUT / GỐC Toggle */}
           <div className="flex items-center gap-1 sm:gap-2">
             <button
               type="button"
@@ -1766,21 +1831,35 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               </span>
             </button>
 
-            {/* Iconic Blackmagic Blue LUT ON/OFF Button */}
+            {/* Real-Time Optical HDR Toggle */}
             <button
               type="button"
-              onClick={() => onToggleLutEnabled(!lutEnabled)}
+              onClick={() => setHdrEnabled((h) => !h)}
+              className={`min-h-[34px] px-2 rounded-lg text-[11px] font-mono font-bold tracking-wide transition-colors cursor-pointer shrink-0 ${
+                hdrEnabled
+                  ? 'bg-amber-400 hover:bg-amber-300 text-zinc-950 shadow-sm shadow-amber-400/40'
+                  : 'bg-white/10 hover:bg-white/18 text-zinc-300'
+              }`}
+              title="Bật / Tắt HDR dải tương phản động rộng"
+            >
+              HDR
+            </button>
+
+            {/* Iconic Blackmagic Blue LUT / Original (GỐC) Quick Toggle */}
+            <button
+              type="button"
+              onClick={toggleOriginalMode}
               onPointerDown={() => {
-                if (lutEnabled) setBypassHold(false);
+                if (!isOriginalMode) setBypassHold(false);
               }}
               className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-mono font-bold tracking-wide transition-colors cursor-pointer shrink-0 ${
-                lutEnabled
+                !isOriginalMode
                   ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-600/40'
-                  : 'bg-white/10 hover:bg-white/18 text-zinc-400'
+                  : 'bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-sm shadow-emerald-500/35'
               }`}
-              title="Bật / Tắt LUT màu ngay lập tức"
+              title="Chuyển nhanh giữa màu LUT và Ảnh Gốc không qua filter"
             >
-              {lutEnabled ? 'LUT' : 'OFF'}
+              {!isOriginalMode ? 'LUT' : 'GỐC'}
             </button>
 
             {isPhoneLandscape && (
@@ -2081,18 +2160,18 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
           {/* Authentic Blackmagic Right-Edge Translucent Vertical LUT Wheel in Landscape */}
           {trayOpen && trayTab === 'lut' && (
             <div className="absolute top-0 bottom-0 right-20 z-20 w-56 sm:w-64 bg-gradient-to-l from-black/62 via-black/32 to-transparent flex flex-col">
-              {/* Iconic Top Blue ON / OFF Block */}
+              {/* Iconic Top Blue ON / GỐC Block */}
               <div className="pt-11 px-2.5 pb-2 flex items-center justify-end gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onToggleLutEnabled(!lutEnabled)}
-                  className={`min-h-[34px] px-4 rounded-lg text-xs font-mono font-bold tracking-wide transition-colors cursor-pointer ${
-                    lutEnabled
+                  onClick={toggleOriginalMode}
+                  className={`min-h-[34px] px-3.5 rounded-lg text-xs font-mono font-bold tracking-wide transition-colors cursor-pointer ${
+                    !isOriginalMode
                       ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/40'
-                      : 'bg-zinc-800/90 text-zinc-400'
+                      : 'bg-emerald-500 text-zinc-950 shadow-md shadow-emerald-500/35'
                   }`}
                 >
-                  {lutEnabled ? 'ON' : 'OFF'}
+                  {!isOriginalMode ? 'LUT ON' : 'ẢNH GỐC'}
                 </button>
                 <button
                   type="button"
@@ -2103,21 +2182,29 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                 </button>
               </div>
 
-              {/* Vertical Scrollable 30 LUT Strip */}
+              {/* Vertical Scrollable LUT + Original Strip */}
               <div className="flex-1 overflow-y-auto px-2.5 py-1 space-y-1 no-scrollbar">
                 {LUT_PRESETS.map((lut) => {
-                  const selected = lutEnabled && lutId === lut.id;
+                  const selected =
+                    lut.id === 'original' ? isOriginalMode : !isOriginalMode && lutId === lut.id;
                   return (
                     <button
                       key={lut.id}
                       type="button"
                       onClick={() => {
-                        onSelectLut(lut.id);
-                        if (!lutEnabled) onToggleLutEnabled(true);
+                        if (lut.id === 'original') {
+                          onSelectLut('original');
+                          onToggleLutEnabled(false);
+                        } else {
+                          onSelectLut(lut.id);
+                          onToggleLutEnabled(true);
+                        }
                       }}
                       className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-lg flex items-center justify-end gap-2 text-right transition-all cursor-pointer ${
                         selected
-                          ? 'bg-black/85 text-white border border-blue-400/80 shadow-lg'
+                          ? lut.id === 'original'
+                            ? 'bg-emerald-950/85 text-white border border-emerald-400/80 shadow-lg'
+                            : 'bg-black/85 text-white border border-blue-400/80 shadow-lg'
                           : 'text-zinc-300/90 hover:text-white hover:bg-black/45 border border-transparent'
                       }`}
                     >
@@ -2176,12 +2263,14 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                         className="min-h-[32px] px-2 rounded-lg hover:bg-white/10 flex items-center gap-2 min-w-0 cursor-pointer"
                       >
                         <div className="flex flex-col w-1.5 h-4 rounded-xs overflow-hidden shrink-0">
-                          <span className="flex-1" style={{ backgroundColor: activeLut.swatch[0] }} />
-                          <span className="flex-1" style={{ backgroundColor: activeLut.swatch[1] }} />
-                          <span className="flex-1" style={{ backgroundColor: activeLut.swatch[2] }} />
+                          <span className="flex-1" style={{ backgroundColor: isOriginalMode ? '#F4F4F5' : activeLut.swatch[0] }} />
+                          <span className="flex-1" style={{ backgroundColor: isOriginalMode ? '#A1A1AA' : activeLut.swatch[1] }} />
+                          <span className="flex-1" style={{ backgroundColor: isOriginalMode ? '#27272A' : activeLut.swatch[2] }} />
                         </div>
                         <span className="text-[11px] font-semibold text-white truncate">
-                          {lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'LUT Đang tắt'}
+                          {isOriginalMode
+                            ? '00 · Ảnh Gốc (Không Filter)'
+                            : `${activeLut.code} · ${activeLut.name}`}
                         </span>
                       </button>
                       <button
@@ -2228,13 +2317,15 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
                     title={`Mở danh sách đầy đủ ${LUT_PRESETS.length} màu LUT`}
                   >
                     <div className="flex flex-col w-1.5 h-5 rounded-xs overflow-hidden shrink-0">
-                      <span className="flex-1" style={{ backgroundColor: activeLut.swatch[0] }} />
-                      <span className="flex-1" style={{ backgroundColor: activeLut.swatch[1] }} />
-                      <span className="flex-1" style={{ backgroundColor: activeLut.swatch[2] }} />
+                      <span className="flex-1" style={{ backgroundColor: isOriginalMode ? '#F4F4F5' : activeLut.swatch[0] }} />
+                      <span className="flex-1" style={{ backgroundColor: isOriginalMode ? '#A1A1AA' : activeLut.swatch[1] }} />
+                      <span className="flex-1" style={{ backgroundColor: isOriginalMode ? '#27272A' : activeLut.swatch[2] }} />
                     </div>
                     <div className="text-left min-w-0">
                       <div className="text-[11px] font-semibold text-white truncate">
-                        {lutEnabled ? `${activeLut.code} · ${activeLut.name}` : 'LUT Đang tắt'}
+                        {isOriginalMode
+                          ? '00 · Ảnh Gốc (Không Filter)'
+                          : `${activeLut.code} · ${activeLut.name}`}
                       </div>
                     </div>
                   </button>
@@ -2251,7 +2342,7 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               </div>
             )}
 
-            {/* Expandable Blackmagic 30-LUT / ISO / WB / Tune / Settings Panel */}
+            {/* Expandable Blackmagic LUT / ISO / WB / Tune / Settings Panel */}
             {trayOpen && (
               <FilterControlPanel
                 activeTab={trayTab}
@@ -2270,15 +2361,15 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               />
             )}
 
-            {/* Lens Steps + Quick LUT / Tune Bar */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/8">
+            {/* Lens Steps + Quick Original / LUT / Tune Bar */}
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-0.5 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/8">
                 {LENS_STEPS.map((l) => (
                   <button
                     key={l.zoom}
                     type="button"
                     onClick={() => setZoom(l.zoom)}
-                    className={`min-h-[32px] min-w-[36px] px-2 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                    className={`min-h-[32px] min-w-[34px] px-1.5 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
                       zoom === l.zoom
                         ? 'bg-zinc-100 text-zinc-950 font-semibold'
                         : 'text-zinc-300 hover:text-white'
@@ -2292,26 +2383,38 @@ export const CameraStudio: React.FC<CameraStudioProps> = ({
               <div className="flex items-center gap-1 p-1 rounded-xl bg-black/55 backdrop-blur-md border border-white/8">
                 <button
                   type="button"
+                  onClick={toggleOriginalMode}
+                  className={`min-h-[32px] px-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    isOriginalMode
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'text-zinc-200 hover:bg-white/10'
+                  }`}
+                  title="Chụp / quay hình gốc không qua filter"
+                >
+                  Ảnh gốc
+                </button>
+                <button
+                  type="button"
                   onClick={() => openTrayAt('lut')}
-                  className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`min-h-[32px] px-2 rounded-lg text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors cursor-pointer ${
                     trayOpen && trayTab === 'lut'
                       ? 'bg-blue-600 text-white'
                       : 'text-zinc-100 hover:bg-white/10'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>{LUT_PRESETS.length} LUT</span>
+                  <span>LUT</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => openTrayAt('tune')}
-                  className={`min-h-[32px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`min-h-[32px] px-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                     trayOpen && trayTab === 'tune'
                       ? 'bg-blue-600 text-white'
                       : 'text-zinc-200 hover:bg-white/10'
                   }`}
                 >
-                  Chỉnh màu
+                  Chỉnh
                 </button>
               </div>
             </div>

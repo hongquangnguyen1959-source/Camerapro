@@ -191,32 +191,51 @@ export const FilterControlPanel: React.FC<FilterTrayProps> = ({
 
               <button
                 type="button"
-                onClick={() => onToggleLutEnabled(!lutEnabled)}
+                onClick={() => {
+                  const isOrig = !lutEnabled || lutId === 'original';
+                  if (isOrig) {
+                    if (lutId === 'original') {
+                      onSelectLut('cinematic-v2-log');
+                    }
+                    onToggleLutEnabled(true);
+                  } else {
+                    onToggleLutEnabled(false);
+                  }
+                }}
                 className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-mono font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  lutEnabled
+                  lutEnabled && lutId !== 'original'
                     ? 'bg-blue-600 text-white'
-                    : 'bg-white/8 text-zinc-400 hover:text-zinc-200'
+                    : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
                 }`}
               >
-                {lutEnabled ? 'LUT: ON' : 'LUT: OFF'}
+                {lutEnabled && lutId !== 'original' ? 'LUT: ON' : 'ẢNH GỐC'}
               </button>
             </div>
 
             {/* Blackmagic-style numbered scrollable LUT list */}
             <div className="max-h-[176px] sm:max-h-[210px] overflow-y-auto space-y-1 pr-0.5">
               {filteredLuts.map((lut) => {
-                const selected = lutEnabled && lutId === lut.id;
+                const isOriginalActive = !lutEnabled || lutId === 'original';
+                const selected =
+                  lut.id === 'original' ? isOriginalActive : lutEnabled && lutId === lut.id;
                 return (
                   <button
                     key={lut.id}
                     type="button"
                     onClick={() => {
-                      onSelectLut(lut.id);
-                      if (!lutEnabled) onToggleLutEnabled(true);
+                      if (lut.id === 'original') {
+                        onSelectLut('original');
+                        onToggleLutEnabled(false);
+                      } else {
+                        onSelectLut(lut.id);
+                        if (!lutEnabled) onToggleLutEnabled(true);
+                      }
                     }}
                     className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer border ${
                       selected
-                        ? 'bg-blue-600/20 border-blue-500/75 text-white'
+                        ? lut.id === 'original'
+                          ? 'bg-emerald-500/18 border-emerald-400/70 text-white'
+                          : 'bg-blue-600/20 border-blue-500/75 text-white'
                         : 'bg-white/4 border-transparent hover:bg-white/8 text-zinc-200'
                     }`}
                   >
@@ -234,7 +253,13 @@ export const FilterControlPanel: React.FC<FilterTrayProps> = ({
                         <div className="text-[11px] text-zinc-400 truncate">{lut.subtitle}</div>
                       </div>
                     </div>
-                    {selected && <Check className="w-4 h-4 text-blue-400 shrink-0" />}
+                    {selected && (
+                      <Check
+                        className={`w-4 h-4 shrink-0 ${
+                          lut.id === 'original' ? 'text-emerald-400' : 'text-blue-400'
+                        }`}
+                      />
+                    )}
                   </button>
                 );
               })}

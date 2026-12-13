@@ -46,6 +46,28 @@ export const LUT_CATEGORIES: { id: LutCategory; label: string }[] = [
 
 export const LUT_PRESETS: LutPreset[] = [
   // =========================================================================
+  // 00 · ẢNH GỐC NGUYÊN BẢN — KHÔNG QUA FILTER MÀU
+  // =========================================================================
+  {
+    id: 'original',
+    code: '00',
+    name: 'Ảnh Gốc (Không Filter)',
+    category: 'featured',
+    subtitle: 'Giữ nguyên 100% màu sắc tự nhiên từ cảm biến camera, không qua bộ lọc',
+    swatch: ['#F4F4F5', '#A1A1AA', '#27272A'],
+    saturation: 1,
+    contrast: 1,
+    brightness: 1,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: 0,
+    fade: 0,
+    grain: 0,
+    vignette: 0,
+    lightLeak: 0,
+  },
+
+  // =========================================================================
   // ƯU TIÊN ĐẦU DANH SÁCH — BỘ LUT BLACKMAGIC NỔI BẬT (01 - 12)
   // Tinh chỉnh trong trẻo, sáng rõ, giữ trắng tinh khiết, KHÔNG tối viền
   // =========================================================================
@@ -1031,6 +1053,8 @@ export interface RenderFrameParams {
   animateMotion?: boolean;
   stabilizeOffset?: { x: number; y: number; overscan: number };
   previewMode?: boolean;
+  hdrEnabled?: boolean;
+  originalMode?: boolean;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -1055,6 +1079,8 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     animateMotion = false,
     stabilizeOffset,
     previewMode = false,
+    hdrEnabled = false,
+    originalMode = false,
   } = params;
 
   if (sourceWidth === 0 || sourceHeight === 0) return;
@@ -1102,7 +1128,8 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
   const sx = Math.max(0, Math.min(sourceWidth - cropW, (sourceWidth - cropW) / 2 + panX));
   const sy = Math.max(0, Math.min(sourceHeight - cropH, (sourceHeight - cropH) / 2 + panY));
 
-  const activeLutIntensity = bypassEffects || !lutEnabled ? 0 : adjustments.lutIntensity / 100;
+  const isPureOriginal = originalMode || !lutEnabled || lut.id === 'original';
+  const activeLutIntensity = bypassEffects || isPureOriginal ? 0 : adjustments.lutIntensity / 100;
 
   // Map ISO (50..1600, neutral 400) to smooth exposure brightness multiplier (0.70..1.42)
   const isoBrightness = bypassEffects
@@ -1110,9 +1137,9 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     : Math.max(0.65, Math.min(1.48, 1 + Math.log2(adjustments.iso / 400) * 0.18));
 
   // Map White Balance Kelvin (2800K..8500K, neutral 5600K) to warmth (-50..+50)
-  const wbDelta = bypassEffects ? 0 : (adjustments.wbKelvin - 5600) / 58;
+  const wbDelta = bypassEffects || isPureOriginal ? 0 : (adjustments.wbKelvin - 5600) / 58;
 
-  if (!bypassEffects) {
+  if (!bypassEffects && !isPureOriginal) {
     const lutSat = lerp(1, lut.saturation, activeLutIntensity);
     const lutCon = lerp(1, lut.contrast, activeLutIntensity);
     const lutBri = lerp(1, lut.brightness, activeLutIntensity);
@@ -1120,9 +1147,13 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     const lutGray = lerp(0, lut.grayscale, activeLutIntensity);
     const lutHue = lerp(0, lut.hueRotate, activeLutIntensity);
 
-    const sat = Math.max(0, lutSat * (adjustments.saturation / 100));
-    const con = Math.max(0.4, lutCon * (adjustments.contrast / 100));
-    const bri = Math.max(0.4, lutBri * isoBrightness);
+    const hdrBoostCon = hdrEnabled ? 1.08 : 1;
+    const hdrBoostSat = hdrEnabled ? 1.12 : 1;
+    const hdrBoostBri = hdrEnabled ? 1.04 : 1;
+
+    const sat = Math.max(0, lutSat * (adjustments.saturation / 100) * hdrBoostSat);
+    const con = Math.max(0.4, lutCon * (adjustments.contrast / 100) * hdrBoostCon);
+    const bri = Math.max(0.4, lutBri * isoBrightness * hdrBoostBri);
     const wbSepia = wbDelta > 0 ? Math.min(0.4, wbDelta * 0.0045) : 0;
     const totalSepia = Math.min(1, lutSepia + wbSepia);
     const wbHue = wbDelta < 0 ? wbDelta * 0.32 : -wbDelta * 0.1;
@@ -1139,6 +1170,8 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
     ]
       .filter(Boolean)
       .join(' ');
+  } else if (!bypassEffects && hdrEnabled) {
+    ctx.filter = 'brightness(1.05) contrast(1.09) saturate(1.14)';
   } else {
     ctx.filter = 'none';
   }
@@ -1153,7 +1186,7 @@ export function renderProcessedFrame(params: RenderFrameParams): void {
 
   ctx.filter = 'none';
 
-  if (!bypassEffects) {
+  if (!bypassEffects && !isPureOriginal) {
     // 1. Kelvin White Balance temperature shift
     if (Math.abs(wbDelta) > 2) {
       ctx.save();
